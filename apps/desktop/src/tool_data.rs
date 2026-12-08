@@ -636,16 +636,22 @@ fn load(view: View, directory: &Path, system: bool) -> io::Result<Content> {
                 .into_iter()
                 .map(|change| Row {
                     title: change.path.clone(),
-                    summary: format!(
-                        "Preparado: {}   Trabajo: {}",
-                        change.staged.unwrap_or('—'),
-                        change.unstaged.unwrap_or('—')
-                    ),
+                    summary: if change.kind == "unmerged" {
+                        "Conflicto · revisar en la consola Git".into()
+                    } else if change.kind == "untracked" {
+                        "Archivo nuevo".into()
+                    } else {
+                        format!(
+                            "Preparado: {}   Trabajo: {}",
+                            change.staged.unwrap_or('—'),
+                            change.unstaged.unwrap_or('—')
+                        )
+                    },
                     item: Item::Change {
                         directory: status.root.clone(),
                         path: change.path,
-                        staged: change.staged.is_some_and(|state| state != '.'),
-                        worktree: change.unstaged.is_some_and(|state| state != '.'),
+                        staged: change.kind != "unmerged" && change.staged.is_some(),
+                        worktree: change.kind != "unmerged" && change.unstaged.is_some(),
                     },
                 })
                 .collect();

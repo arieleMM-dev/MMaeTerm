@@ -206,6 +206,76 @@ fn terminal_ui_accepts_mouse_and_keyboard_over_conpty() {
 }
 
 #[test]
+fn git_console_prepares_a_hunk_only_after_explicit_confirmation() {
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct Repository(PathBuf);
+    impl Drop for Repository {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let repo = Repository(
+        std::env::temp_dir().join(format!("mmaeterm-git-ui-{}-{stamp}", std::process::id())),
+    );
+    fs::create_dir(&repo.0).unwrap();
+    let git = |args: &[&str]| {
+        let result = Command::new("git.exe")
+            .current_dir(&repo.0)
+            .args([
+                "-c",
+                "user.name=MMaeTerm Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=NUL",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["init", "-b", "main"]);
+    let file = repo.0.join("feature.txt");
+    fs::write(&file, "original\nsecond\n").unwrap();
+    git(&["add", "feature.txt"]);
+    git(&["commit", "-m", "initial"]);
+    fs::write(&file, "adjusted\nsecond\n").unwrap();
+
+    exercise_ui(
+        &["ui", "git", "--cwd", repo.0.to_str().unwrap()],
+        |wait_for, send| {
+            wait_for("Diff [Enter]");
+            send(b"\r");
+            wait_for("Fragmento 1");
+            send(b"\x1b[B\x1b[B\x1b[B\x1b[B");
+            wait_for("Preparar fragmento [Enter]");
+            send(b"\r");
+            wait_for("Confirmar [s]");
+            send(b"\r");
+            assert!(git(&["diff", "--cached"]).is_empty());
+            send(b"s");
+            wait_for("Acción de Git completada");
+            send(b"q");
+        },
+    );
+    assert!(git(&["diff", "--cached"]).contains("+adjusted"));
+}
+
+#[test]
 fn command_explorer_filters_edits_and_requires_confirmation() {
     let output = exercise_ui(&["commands"], |wait_for, send| {
         wait_for(" /  Comandos");

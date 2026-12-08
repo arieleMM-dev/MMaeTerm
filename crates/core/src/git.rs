@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+mod changes;
+pub use changes::{Conflict, ConflictStage, Edit, FileAction, Hunk, Transfer, branches, conflict};
+
 #[derive(Default, Serialize)]
 pub struct Status {
     pub root: PathBuf,
@@ -40,55 +43,85 @@ pub struct Diff {
     pub staged: bool,
     pub path: Option<String>,
     pub patch: String,
+    pub hunks: Vec<Hunk>,
 }
 
 pub fn status(directory: &Path) -> io::Result<Status> {
     let git = Git::open(directory)?;
-    let root = git.require(&["rev-parse", "--show-toplevel"], 32 * 1024)?;
-    let root = String::from_utf8_lossy(&root)
-        .trim_end_matches(['\r', '\n'])
-        .to_string();
-    let bytes = git.require(
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--ahead-behind",
-            "--untracked-files=all",
-            "--ignore-submodules=dirty",
-            "--renames",
-            "-z",
-        ],
-        8 * 1024 * 1024,
-    )?;
-    let mut result = parse_status(&bytes)?;
-    result.root = PathBuf::from(root);
+    let mut result = git.status()?;
     result.remotes = git.remotes()?;
     Ok(result)
+}
+
+impl Git {
+    fn root(&self) -> io::Result<PathBuf> {
+        let root = self.require(&["rev-parse", "--show-toplevel"], 32 * 1024)?;
+        let root = std::str::from_utf8(&root).map_err(io::Error::other)?;
+        Ok(PathBuf::from(root.trim_end_matches(['\r', '\n'])))
+    }
+
+    fn status(&self) -> io::Result<Status> {
+        let root = self.root()?;
+        let bytes = self.require(
+            &[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--ahead-behind",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+                "--renames",
+                "-z",
+            ],
+            8 * 1024 * 1024,
+        )?;
+        let mut result = parse_status(&bytes)?;
+        result.root = root;
+        Ok(result)
+    }
 }
 
 pub fn diff(directory: &Path, staged: bool, path: Option<&str>) -> io::Result<Diff> {
     let git = Git::open(directory)?;
     // A diff outside a worktree can make Git fall back to --no-index.
-    git.require(&["rev-parse", "--show-toplevel"], 32 * 1024)?;
-    let mut args = vec![
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=dirty",
-    ];
-    if staged {
-        args.push("--cached");
-    }
-    args.push("--");
-    args.extend(path);
-    let patch = git.require(&args, 4 * 1024 * 1024)?;
+    git.root()?;
+    let patch = git.patch(staged, path)?;
+    let hunks = if path.is_some() {
+        changes::hunks(&patch)
+    } else {
+        Vec::new()
+    };
     Ok(Diff {
         staged,
         path: path.map(str::to_owned),
         patch: String::from_utf8_lossy(&patch).into_owned(),
+        hunks,
     })
+}
+
+impl Git {
+    fn patch(&self, staged: bool, path: Option<&str>) -> io::Result<Vec<u8>> {
+        let mut args = vec![
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=dirty",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--no-relative",
+            "--patch",
+            "--unified=3",
+            "--inter-hunk-context=0",
+            "--full-index",
+        ];
+        if staged {
+            args.push("--cached");
+        }
+        args.push("--");
+        args.extend(path);
+        self.require(&args, 4 * 1024 * 1024)
+    }
 }
 
 struct Git {
@@ -143,7 +176,7 @@ impl Git {
         Ok(git)
     }
 
-    fn run(&self, args: &[&str], limit: usize) -> io::Result<Output> {
+    fn command(&self) -> Command {
         let mut command = Command::new(&self.exe);
         command
             .current_dir(&self.directory)
@@ -155,7 +188,7 @@ impl Git {
                 "-c",
                 "core.untrackedCache=false",
                 "-c",
-                "core.hooksPath=NUL",
+                "diff.suppressBlankEmpty=false",
             ])
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -176,10 +209,46 @@ impl Git {
         ] {
             command.env_remove(name);
         }
+        command
+    }
+
+    fn run(&self, args: &[&str], limit: usize) -> io::Result<Output> {
+        let mut command = self.command();
+        command.args(["-c", "core.hooksPath=NUL"]);
         for config in &self.filter_overrides {
             command.args(["-c", config]);
         }
         local_command::capture(command.args(args), Duration::from_secs(12), limit)
+    }
+
+    fn mutate(&self, args: &[&str], input: Option<Vec<u8>>, transfer: bool) -> io::Result<()> {
+        let output = local_command::capture_input(
+            self.command().args(args),
+            Duration::from_secs(60),
+            512 * 1024,
+            input,
+        )?;
+        if !output.status.success() {
+            if transfer {
+                let detail = String::from_utf8_lossy(&output.stderr);
+                let message = if detail.contains("non-fast-forward")
+                    || detail.contains("fast-forward")
+                    || detail.contains("fetch first")
+                {
+                    "Las ramas no permiten un avance rápido. Revisa su divergencia antes de repetir."
+                } else if detail.contains("Authentication failed")
+                    || detail.contains("could not read Username")
+                    || detail.contains("Permission denied")
+                {
+                    "El remoto rechazó la autenticación. Revisa tus credenciales de Git."
+                } else {
+                    "Git rechazó la transferencia. Revisa la conectividad, los permisos y la protección de la rama."
+                };
+                return Err(io::Error::other(message));
+            }
+            return Err(failed(&output));
+        }
+        Ok(())
     }
 
     fn require(&self, args: &[&str], limit: usize) -> io::Result<Vec<u8>> {

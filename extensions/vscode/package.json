@@ -2,7 +2,7 @@
   "name": "mmaeterm",
   "displayName": "MMaeTerm",
   "description": "Terminal y herramientas locales de desarrollo en Rust para Windows.",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "publisher": "mmaeterm-local",
   "engines": { "vscode": "^1.96.0" },
   "categories": ["Other"],

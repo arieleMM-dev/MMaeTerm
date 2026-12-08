@@ -1,5 +1,5 @@
 use std::env;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
@@ -33,14 +33,35 @@ pub(crate) fn capture(
     timeout: Duration,
     limit: usize,
 ) -> io::Result<Output> {
+    capture_input(command, timeout, limit, None)
+}
+
+pub(crate) fn capture_input(
+    command: &mut Command,
+    timeout: Duration,
+    limit: usize,
+    input: Option<Vec<u8>>,
+) -> io::Result<Output> {
     let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let stdout = drain(child.stdout.take().expect("piped stdout"), limit);
     let stderr = drain(child.stderr.take().expect("piped stderr"), 16 * 1024);
+    let writer = input.map(|input| {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(stdin.write_all(&input));
+        });
+        receive
+    });
     let stop_at = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -65,6 +86,13 @@ pub(crate) fn capture(
     };
     let stdout = read(stdout)?;
     let stderr = read(stderr)?;
+    if status.success()
+        && let Some(writer) = writer
+    {
+        writer
+            .recv_timeout(Duration::from_millis(300))
+            .map_err(|_| io::Error::other("No se pudo terminar de enviar la entrada."))??;
+    }
     if stdout.len() > limit {
         return Err(io::Error::other(
             "La salida supera el límite admitido. Reduce el alcance de la consulta.",

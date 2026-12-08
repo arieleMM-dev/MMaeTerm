@@ -1,6 +1,6 @@
 # MMaeTerm para VS Code
 
-MMaeTerm 0.21.0 para Windows x64. En el desplegable junto al botón + de la terminal integrada encontrarás los perfiles **MMaeTerm (PowerShell)**, **MMaeTerm (CMD)**, **MMaeTerm (PowerShell 7)** y **MMaeTerm (WSL)**. También puedes elegir uno con **Terminal: Select Default Profile**.
+MMaeTerm 0.22.0 para Windows x64. En el desplegable junto al botón + de la terminal integrada encontrarás los perfiles **MMaeTerm (PowerShell)**, **MMaeTerm (CMD)**, **MMaeTerm (PowerShell 7)** y **MMaeTerm (WSL)**. También puedes elegir uno con **Terminal: Select Default Profile**.
 
 ## Consola interactiva
 
@@ -22,4 +22,4 @@ Las terminales de Windows incluyen el directorio del núcleo en PATH. En WSL usa
 
 ## Desarrollar
 
-Compila el workspace Rust en release y ejecuta `extensions/vscode/package.ps1` desde PowerShell. Instala el paquete local con **Extensions: Install from VSIX**. Para verificarlo, ejecuta `node --test extensions/vscode/test/core.test.js` y `extensions/vscode/test/run.ps1 -VsixPath target/release/mmaeterm-vscode-0.21.0-win32-x64.vsix`. Añade `-WithWsl` si hay una distribución WSL configurada.
+Compila el workspace Rust en release y ejecuta `extensions/vscode/package.ps1` desde PowerShell. Instala el paquete local con **Extensions: Install from VSIX**. Para verificarlo, ejecuta `node --test extensions/vscode/test/core.test.js` y `extensions/vscode/test/run.ps1 -VsixPath target/release/mmaeterm-vscode-0.22.0-win32-x64.vsix`. Añade `-WithWsl` si hay una distribución WSL configurada.

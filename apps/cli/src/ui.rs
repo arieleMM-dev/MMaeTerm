@@ -120,7 +120,9 @@ enum Item {
     Compose(PathBuf),
     Task { kind: &'static str, name: String },
     Run(history::RunRecord),
-    File(String),
+    File(PathBuf, git::Change),
+    Hunk(PathBuf, String, bool, git::Hunk),
+    Branch(String),
     Command(Entry),
 }
 
@@ -163,6 +165,13 @@ enum Action {
     Details,
     CancelRun,
     Diff(bool),
+    GitFile(git::FileAction),
+    GitConflict,
+    GitHunk,
+    GitBranches,
+    GitSwitch,
+    GitCommit,
+    GitSync(git::Transfer),
     Confirm,
     Back,
     Quit,
@@ -182,6 +191,7 @@ enum Pending {
     Compose(docker::Compose, docker::ComposeAction),
     Run(String, String),
     Command(Vec<OsString>),
+    Git(git::Edit),
 }
 
 impl Pending {
@@ -206,6 +216,12 @@ impl Pending {
             }
             Self::Run(_, target) => format!("¿Cancelar la ejecución de {target}?"),
             Self::Command(_) => "Confirma el comando y los argumentos".into(),
+            Self::Git(edit) => edit
+                .summary
+                .lines()
+                .next()
+                .unwrap_or("Revisar acción de Git")
+                .into(),
         }
     }
 }
@@ -229,7 +245,7 @@ struct Interface {
 
 impl Interface {
     fn data_line(&self) -> usize {
-        DATA_LINE + usize::from(self.tab == Tab::Docker)
+        DATA_LINE + usize::from(matches!(self.tab, Tab::Docker | Tab::Git))
     }
 
     fn current(&self) -> &Panel {
@@ -504,13 +520,22 @@ impl Interface {
                         .changes
                         .into_iter()
                         .map(|change| Row {
-                            label: format!(
-                                "{}{}      {}",
-                                change.staged.unwrap_or(' '),
-                                change.unstaged.unwrap_or(' '),
-                                change.path
-                            ),
-                            item: Item::File(change.path),
+                            label: if change.kind == "untracked" {
+                                format!("??      {}", change.path)
+                            } else {
+                                format!(
+                                    "{}{}      {}{}",
+                                    change.staged.unwrap_or(' '),
+                                    change.unstaged.unwrap_or(' '),
+                                    change.path,
+                                    if change.kind == "unmerged" {
+                                        " · conflicto"
+                                    } else {
+                                        ""
+                                    }
+                                )
+                            },
+                            item: Item::File(status.root.clone(), change),
                         })
                         .collect(),
                 })
@@ -592,6 +617,8 @@ impl Interface {
                 (
                     if matches!(self.pending, Some(Pending::Command(_))) {
                         "Ejecutar [s]"
+                    } else if matches!(self.pending, Some(Pending::Git(_))) {
+                        "Confirmar [s]"
                     } else {
                         "Confirmar [Enter]"
                     },
@@ -609,11 +636,32 @@ impl Interface {
         if self.searching {
             return vec![("Ver resultados [Enter]", Action::FinishSearch)];
         }
-        if self.detail.is_some() {
-            return vec![("Volver [Esc]", Action::Back)];
+        if let Some(detail) = &self.detail {
+            let mut buttons = vec![("Volver [Esc]", Action::Back)];
+            match detail.rows.get(self.selected).map(|row| &row.item) {
+                Some(Item::Hunk(_, _, true, _)) => {
+                    buttons.push(("Retirar fragmento [Enter]", Action::GitHunk))
+                }
+                Some(Item::Hunk(_, _, false, _)) => {
+                    buttons.push(("Preparar fragmento [Enter]", Action::GitHunk))
+                }
+                Some(Item::Branch(_)) => buttons.push(("Cambiar rama [Enter]", Action::GitSwitch)),
+                _ => (),
+            }
+            return buttons;
         }
         let mut buttons = vec![("Actualizar [r]", Action::Refresh)];
         let item = self.panel.rows.get(self.selected).map(|row| &row.item);
+        if self.tab == Tab::Git {
+            buttons.push(("Ramas [b]", Action::GitBranches));
+            buttons.extend([
+                ("Pull [f]", Action::GitSync(git::Transfer::Pull)),
+                ("Push [p]", Action::GitSync(git::Transfer::Push)),
+            ]);
+            if self.panel.rows.iter().any(|row| matches!(&row.item, Item::File(_, change) if change.staged.is_some() && change.kind != "unmerged")) {
+                buttons.push(("Commit [c]", Action::GitCommit));
+            }
+        }
         if self.tab == Tab::Ports {
             buttons.push((
                 if self.system_ports {
@@ -699,10 +747,33 @@ impl Interface {
                     buttons.push(("Cancelar [c]", Action::CancelRun));
                 }
             }
-            Some(Item::File(_)) => buttons.extend([
-                ("Diff [Enter]", Action::Diff(false)),
-                ("Preparado [s]", Action::Diff(true)),
+            Some(Item::File(_, change)) if change.kind == "unmerged" => buttons.extend([
+                ("Conflicto [Enter]", Action::GitConflict),
+                (
+                    "Marcar resuelto [v]",
+                    Action::GitFile(git::FileAction::Resolve),
+                ),
             ]),
+            Some(Item::File(_, change)) => {
+                if change.kind == "untracked" || change.unstaged.is_some() {
+                    buttons.push((
+                        "Preparar archivo [a]",
+                        Action::GitFile(git::FileAction::Stage),
+                    ));
+                }
+                if change.unstaged.is_some() {
+                    buttons.push(("Diff [Enter]", Action::Diff(false)));
+                }
+                if change.staged.is_some() {
+                    buttons.extend([
+                        ("Diff preparado [s]", Action::Diff(true)),
+                        (
+                            "Retirar archivo [u]",
+                            Action::GitFile(git::FileAction::Unstage),
+                        ),
+                    ]);
+                }
+            }
             _ => (),
         }
         buttons
@@ -868,7 +939,7 @@ fn render(
         actions[..split].iter().copied(),
         width,
     );
-    if interface.tab == Tab::Docker {
+    if matches!(interface.tab, Tab::Docker | Tab::Git) {
         bar(
             &mut frame,
             &mut hits,
@@ -1064,6 +1135,12 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                     interface.detail = None;
                     interface.selected = 0;
                 }
+                Some(Pending::Git(_))
+                    if interface.current().heading == "Revisar transferencia Git" =>
+                {
+                    interface.detail = None;
+                    interface.selected = 0;
+                }
                 Some(_) => (),
                 None if interface.searching => interface.searching = false,
                 None if interface.draft.take().is_some() => {
@@ -1209,6 +1286,9 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                     Pending::Compose(compose, action) => compose
                         .apply(action)
                         .map(|()| "Acción completada".to_owned()),
+                    Pending::Git(edit) => {
+                        edit.apply().map(|()| "Acción de Git completada".to_owned())
+                    }
                     Pending::Run(id, _) => {
                         history::request_cancel(&id).map(|_| "Cancelación solicitada".to_owned())
                     }
@@ -1244,7 +1324,65 @@ fn row_action(
     screen: &Screen,
     action: Action,
 ) -> Result<Option<(&'static str, String)>, Box<dyn Error>> {
+    if matches!(action, Action::GitCommit) {
+        return Ok(Some(("git-commit", String::new())));
+    }
+    if let Action::GitSync(action) = action {
+        let edit = git::Edit::sync(&interface.root, action)?;
+        interface.detail = Some(Panel {
+            heading: "Revisar transferencia Git".into(),
+            columns: "Confirma el remoto y la rama".into(),
+            rows: edit.summary.lines().map(Row::text).collect(),
+        });
+        interface.selected = 0;
+        interface.pending = Some(Pending::Git(edit));
+        return Ok(None);
+    }
+    if matches!(action, Action::GitBranches) {
+        let rows = git::branches(&interface.root)?
+            .into_iter()
+            .map(|name| Row {
+                label: name.clone(),
+                item: Item::Branch(name),
+            })
+            .collect();
+        interface.detail = Some(Panel {
+            heading: "Ramas locales".into(),
+            columns: "Selecciona una rama y pulsa Enter".into(),
+            rows,
+        });
+        interface.selected = 0;
+        return Ok(None);
+    }
     if interface.detail.is_some() {
+        let selected = interface
+            .current()
+            .rows
+            .get(interface.selected)
+            .map(|row| &row.item);
+        let edit = match (selected, action) {
+            (Some(Item::Hunk(root, path, staged, hunk)), Action::GitHunk) => {
+                let action = if *staged {
+                    git::FileAction::Unstage
+                } else {
+                    git::FileAction::Stage
+                };
+                Some(git::Edit::hunk(
+                    root,
+                    path.clone(),
+                    action,
+                    hunk.number,
+                    Some(hunk.revision.clone()),
+                )?)
+            }
+            (Some(Item::Branch(branch)), Action::GitSwitch) => {
+                Some(git::Edit::switch(&interface.root, branch.clone())?)
+            }
+            _ => None,
+        };
+        if let Some(edit) = edit {
+            interface.pending = Some(Pending::Git(edit));
+        }
         return Ok(None);
     }
     let Some(row) = interface.panel.rows.get(interface.selected) else {
@@ -1450,19 +1588,64 @@ fn row_action(
                 })
                 .collect(),
         }),
-        (Item::File(path), Action::Diff(staged)) => {
-            let diff = git::diff(&interface.root, staged, Some(path))?;
+        (Item::File(root, change), Action::GitFile(action)) => {
+            interface.pending = Some(Pending::Git(git::Edit::file(
+                root,
+                change.path.clone(),
+                action,
+            )?));
+            None
+        }
+        (Item::File(root, change), Action::GitConflict) => {
+            let report = git::conflict(root, &change.path)?;
+            let mut rows = Vec::new();
+            for stage in report.stages {
+                rows.push(Row::text(format!("{} · {}", stage.label, stage.object)));
+                if let Some(preview) = stage.preview {
+                    rows.extend(preview.lines().map(Row::text));
+                } else {
+                    rows.push(Row::text("Vista previa no disponible."));
+                }
+                rows.push(Row::text(""));
+            }
+            Some(Panel {
+                heading: format!("Conflicto {} · {}", report.code, report.path),
+                columns: report.explanation.into(),
+                rows,
+            })
+        }
+        (Item::File(root, change), Action::Diff(staged)) => {
+            let path = &change.path;
+            let diff = git::diff(root, staged, Some(path))?;
             let rows = if diff.patch.is_empty() {
                 vec![Row::text("No hay cambios en esta vista del diff.")]
             } else {
-                diff.patch.lines().map(Row::text).collect()
+                let mut hunks = diff
+                    .hunks
+                    .into_iter()
+                    .filter(|_| change.kind == "tracked")
+                    .peekable();
+                diff.patch
+                    .lines()
+                    .enumerate()
+                    .map(|(index, line)| {
+                        if let Some(hunk) = hunks.next_if(|hunk| hunk.line == index) {
+                            Row {
+                                label: format!("Fragmento {} · {line}", hunk.number),
+                                item: Item::Hunk(root.clone(), path.clone(), staged, hunk),
+                            }
+                        } else {
+                            Row::text(line)
+                        }
+                    })
+                    .collect()
             };
             Some(Panel {
                 heading: path.clone(),
                 columns: if staged {
-                    "Diff preparado".into()
+                    "Diff preparado · selecciona un encabezado de fragmento".into()
                 } else {
-                    "Diff de trabajo".into()
+                    "Diff de trabajo · selecciona un encabezado de fragmento".into()
                 },
                 rows,
             })
@@ -1477,6 +1660,9 @@ fn row_action(
 }
 
 fn launch(kind: &str, name: String, root: &Path) -> ResultCode {
+    if kind == "git-commit" {
+        return crate::tools::git(&["commit".into(), "--cwd".into(), root.as_os_str().to_owned()]);
+    }
     if kind == "docker" {
         let status = docker::Container::resolve(&name)?.terminal(None)?;
         return Ok(status.code().unwrap_or(1));

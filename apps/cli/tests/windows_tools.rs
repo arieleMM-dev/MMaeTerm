@@ -590,6 +590,163 @@ fn git_reports_branch_tracking_staged_changes_and_sanitized_remotes() {
 }
 
 #[test]
+fn git_stages_and_unstages_only_one_hunk_and_rechecks_the_revision() {
+    let fixture = Fixture::project();
+    let repo = fixture.0.join("repo parcial");
+    fs::create_dir(&repo).unwrap();
+    fixture_git(&repo, &["init", "-b", "main"]);
+    let file = "texto con espacio.txt";
+    fixture_git(&repo, &["config", "core.autocrlf", "false"]);
+    let base: String = (0..50).map(|i| format!("Line {i}\n")).collect();
+    fs::write(repo.join(file), &base).unwrap();
+    fixture_git(&repo, &["add", "."]);
+    fixture_git(&repo, &["commit", "-m", "initial"]);
+    let edited = base
+        .replace("Line 3\n", "Edit A\n")
+        .replace("Line 42\n", "Edit B\n");
+    fs::write(repo.join(file), &edited).unwrap();
+    let report = json(
+        Command::new(CLI)
+            .current_dir(&repo)
+            .args(["git", "diff", "--json", "--path", file]),
+    );
+    assert_eq!(report["hunks"].as_array().unwrap().len(), 2);
+    let revision = report["hunks"][0]["revision"].as_str().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(CLI)
+            .current_dir(&repo)
+            .args(["git"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        !invoke(&[
+            "stage",
+            file,
+            "--hunk",
+            "1",
+            "--revision",
+            "expired",
+            "--yes"
+        ])
+        .status
+        .success()
+    );
+    assert!(!invoke(&["stage", file, "--hunk", "1"]).status.success());
+    let staged = invoke(&[
+        "stage",
+        file,
+        "--hunk",
+        "2",
+        "--revision",
+        revision,
+        "--yes",
+    ]);
+    assert!(staged.status.success(), "{:?}", staged);
+    let patch = fixture_git(&repo, &["diff", "--cached"]);
+    assert!(patch.contains("+Edit B") && !patch.contains("+Edit A"));
+    let removed = invoke(&["unstage", file, "--hunk", "1", "--yes"]);
+    assert!(removed.status.success(), "{:?}", removed);
+    assert!(fixture_git(&repo, &["diff", "--cached"]).is_empty());
+    assert_eq!(fs::read_to_string(repo.join(file)).unwrap(), edited);
+}
+
+#[test]
+fn git_inspects_resolves_commits_and_synchronizes_without_rewriting_history() {
+    let fixture = Fixture::project();
+    let repo = fixture.0.join("repo");
+    let remote = fixture.0.join("remote.git");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(&remote).unwrap();
+    fixture_git(&repo, &["init", "-b", "main"]);
+    fixture_git(&remote, &["init", "--bare", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "MMaeTerm Test"),
+        ("user.email", "test@example.invalid"),
+        ("core.hooksPath", "NUL"),
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+    ] {
+        fixture_git(&repo, &["config", key, value]);
+    }
+    let invoke = |args: &[&str]| {
+        Command::new(CLI)
+            .current_dir(&repo)
+            .args(["git"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let output = invoke(args);
+        assert!(output.status.success(), "{output:?}");
+    };
+    fs::write(repo.join("example.txt"), "base\n").unwrap();
+    run(&["stage", "example.txt", "--yes"]);
+    run(&["unstage", "example.txt", "--yes"]);
+    assert!(fixture_git(&repo, &["ls-files"]).is_empty());
+    run(&["stage", "example.txt", "--yes"]);
+    run(&["commit", "-m", "base", "--yes"]);
+    fixture_git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    fixture_git(&repo, &["push", "-u", "origin", "main"]);
+    fixture_git(&repo, &["branch", "side"]);
+    run(&["switch", "side", "--yes"]);
+    fs::write(repo.join("example.txt"), "side\n").unwrap();
+    assert!(!invoke(&["switch", "main", "--yes"]).status.success());
+    run(&["stage", "example.txt", "--yes"]);
+    run(&["commit", "-m", "side", "--yes"]);
+    run(&["switch", "main", "--yes"]);
+    fs::write(repo.join("example.txt"), "main\n").unwrap();
+    run(&["stage", "example.txt", "--yes"]);
+    run(&["commit", "-m", "main", "--yes"]);
+    let merge = Command::new("git")
+        .current_dir(&repo)
+        .args(["merge", "side"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let conflict = json(Command::new(CLI).current_dir(&repo).args([
+        "git",
+        "conflict",
+        "example.txt",
+        "--json",
+    ]));
+    assert_eq!(conflict["code"], "UU");
+    assert_eq!(conflict["stages"][0]["preview"], "base\n");
+    assert_eq!(conflict["stages"][1]["preview"], "main\n");
+    assert_eq!(conflict["stages"][2]["preview"], "side\n");
+    assert!(
+        !invoke(&["resolve", "example.txt", "--yes"])
+            .status
+            .success()
+    );
+    let main = fixture_git(&repo, &["rev-parse", "HEAD"]);
+    let remote_base = fixture_git(&remote, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("example.txt"), "combined\n").unwrap();
+    run(&["resolve", "example.txt", "--yes"]);
+    run(&["commit", "-m", "merge sides", "--yes"]);
+    run(&["push", "--yes"]);
+    let merged = fixture_git(&remote, &["rev-parse", "HEAD"]);
+    assert_eq!(merged, fixture_git(&repo, &["rev-parse", "HEAD"]));
+    assert_ne!(merged, remote_base);
+    // Arrange a fast-forward, then a divergence against the same isolated remote.
+    fixture_git(&repo, &["reset", "--hard", &main]);
+    run(&["pull", "--yes"]);
+    assert_eq!(merged, fixture_git(&repo, &["rev-parse", "HEAD"]));
+    fixture_git(&repo, &["reset", "--hard", &main]);
+    fixture_git(&repo, &["commit", "--allow-empty", "-m", "divergence"]);
+    let diverged = fixture_git(&repo, &["rev-parse", "HEAD"]);
+    assert!(!invoke(&["pull", "--yes"]).status.success());
+    assert!(!invoke(&["push", "--yes"]).status.success());
+    assert_eq!(diverged, fixture_git(&repo, &["rev-parse", "HEAD"]));
+    assert_eq!(merged, fixture_git(&remote, &["rev-parse", "HEAD"]));
+}
+
+#[test]
 fn docker_rejects_remote_endpoints_before_contacting_them() {
     let output = Command::new(CLI)
         .args(["docker", "inventory", "--json"])

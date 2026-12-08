@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "mmaeterm"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "mmaeterm-core",
  "mmaeterm-pty",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "mmaeterm-core"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "mmaeterm-desktop"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "fontdue",
  "minifb",
@@ -351,14 +351,14 @@ dependencies = [
 
 [[package]]
 name = "mmaeterm-pty"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "portable-pty",
 ]
 
 [[package]]
 name = "mmaeterm-terminal"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "vt100",
 ]

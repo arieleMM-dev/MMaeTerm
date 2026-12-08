@@ -71,6 +71,7 @@ enum Action {
     Logs(Option<docker::Stream>),
     Stats,
     DockerTerminal,
+    GitConsole,
     Compose(Option<docker::ComposeAction>),
     Docker(docker::Action),
     Diff(bool),
@@ -565,6 +566,9 @@ impl Tools {
         } else {
             vec![("Actualizar", Action::Refresh)]
         };
+        if self.view == View::Git {
+            buttons.push(("Abrir consola Git", Action::GitConsole));
+        }
         if self.view == View::Ports {
             buttons.push((
                 if self.system {
@@ -851,6 +855,13 @@ impl Tools {
                     });
                 }
             }
+            Action::GitConsole => {
+                self.launch = Some(Launch {
+                    title: "Git".into(),
+                    args: vec!["ui".into(), "git".into()],
+                    directory: self.directory.clone(),
+                });
+            }
             _ => {
                 self.notice.clear();
                 let request = match (action, self.selected_row()) {
@@ -1044,6 +1055,9 @@ impl Tools {
                 Action::CopyPort
             }
             Input::Text('s') if self.review.is_some() => Action::Launch,
+            Input::Text('g') if self.view == View::Git && self.detail.is_none() && !self.busy() => {
+                Action::GitConsole
+            }
             Input::Text(key @ ('l' | 'b' | 'm' | 't' | 'u' | 'e' | 'd' | 'p' | 's'))
                 if self.view == View::Docker && self.detail.is_none() =>
             {

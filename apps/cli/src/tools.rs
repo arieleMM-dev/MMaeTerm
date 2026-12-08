@@ -839,9 +839,24 @@ pub fn git(args: &[OsString]) -> ResultCode {
     use mmaeterm_core::git;
     if args.first().is_some_and(|arg| arg == "--help") {
         println!(
-            "mmaeterm git [status|diff] [--cwd RUTA] [--json]\nPara diff: --staged y --path RUTA"
+            "mmaeterm git [status|diff] [--cwd RUTA] [--json]\nPara diff: --staged, --path RUTA y --hunks"
         );
+        println!("mmaeterm git stage|unstage RUTA [--hunk N [--revision ID]] [--cwd RUTA] [--yes]");
+        println!("mmaeterm git conflict RUTA [--cwd RUTA] [--json]");
+        println!("mmaeterm git resolve RUTA [--cwd RUTA] [--yes]");
+        println!("mmaeterm git branches [--cwd RUTA] [--json]");
+        println!("mmaeterm git switch RAMA [--cwd RUTA] [--yes]");
+        println!("mmaeterm git commit [-m MENSAJE] [--cwd RUTA] [--yes]");
+        println!("mmaeterm git pull|push [--cwd RUTA] [--yes]");
         return Ok(0);
+    }
+    if let Some((action, rest)) = args.split_first()
+        && let Some(
+            action @ ("stage" | "unstage" | "conflict" | "resolve" | "branches" | "commit"
+            | "switch" | "pull" | "push"),
+        ) = action.to_str()
+    {
+        return git_action(action, rest);
     }
     let (diff, args) = match args.split_first() {
         Some((action, rest)) if action == "diff" => (true, rest),
@@ -849,6 +864,7 @@ pub fn git(args: &[OsString]) -> ResultCode {
         _ => (false, args),
     };
     let (mut json, mut directory, mut staged, mut path) = (false, None, false, None);
+    let mut show_hunks = false;
     let mut items = args.iter();
     while let Some(arg) = items.next() {
         match arg.to_str() {
@@ -863,6 +879,7 @@ pub fn git(args: &[OsString]) -> ResultCode {
                 }
             }
             Some("--staged") if diff && !staged => staged = true,
+            Some("--hunks") if diff && !show_hunks => show_hunks = true,
             Some("--path") if diff && path.is_none() => {
                 path = items
                     .next()
@@ -884,7 +901,11 @@ pub fn git(args: &[OsString]) -> ResultCode {
         } else if report.patch.is_empty() {
             println!("No hay diferencias en la selección.");
         } else {
-            for line in report.patch.lines() {
+            let mut hunks = report.hunks.iter().peekable();
+            for (index, line) in report.patch.lines().enumerate() {
+                if show_hunks && let Some(hunk) = hunks.next_if(|hunk| hunk.line == index) {
+                    println!("[Fragmento {} · revisión {}]", hunk.number, hunk.revision);
+                }
                 println!(
                     "{}",
                     line.split('\t').map(visible).collect::<Vec<_>>().join("\t")
@@ -960,6 +981,149 @@ pub fn git(args: &[OsString]) -> ResultCode {
     Ok(0)
 }
 
+fn git_action(action: &str, args: &[OsString]) -> ResultCode {
+    use mmaeterm_core::git::{self, Edit, FileAction, Transfer};
+    let mut args = args.iter();
+    let target = if matches!(action, "commit" | "branches" | "pull" | "push") {
+        String::new()
+    } else {
+        let Some(target) = args
+            .next()
+            .and_then(|arg| arg.to_str())
+            .filter(|target| !target.is_empty())
+        else {
+            return bad("Indica la ruta literal del archivo o el nombre de la rama.");
+        };
+        target.to_owned()
+    };
+    let (mut directory, mut number, mut revision, mut message) = (None, None, None, None);
+    let (mut yes, mut json) = (false, false);
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--cwd") if directory.is_none() => {
+                directory = Some(PathBuf::from(
+                    args.next()
+                        .filter(|arg| !arg.is_empty())
+                        .ok_or("Falta la carpeta.")?,
+                ))
+            }
+            Some("--yes") if !yes && !matches!(action, "conflict" | "branches") => yes = true,
+            Some("--json") if !json && matches!(action, "conflict" | "branches") => json = true,
+            Some("--hunk") if number.is_none() && matches!(action, "stage" | "unstage") => {
+                number = Some(
+                    args.next()
+                        .and_then(|arg| arg.to_str())
+                        .ok_or("Indica el número de fragmento.")?
+                        .parse()?,
+                );
+            }
+            Some("--revision") if revision.is_none() && matches!(action, "stage" | "unstage") => {
+                revision = Some(
+                    args.next()
+                        .and_then(|arg| arg.to_str())
+                        .ok_or("Indica la revisión del diff.")?
+                        .to_owned(),
+                );
+            }
+            Some("-m" | "--message") if message.is_none() && action == "commit" => {
+                message = Some(
+                    args.next()
+                        .and_then(|arg| arg.to_str())
+                        .ok_or("Indica un mensaje de commit.")?
+                        .to_owned(),
+                );
+            }
+            _ => return bad("Opción de Git inválida. Consulta mmaeterm git --help."),
+        }
+    }
+    if revision.is_some() && number.is_none() {
+        return bad("Usa --revision con --hunk.");
+    }
+    let directory = directory.map_or_else(env::current_dir, Ok)?;
+    if action == "conflict" {
+        let report = git::conflict(&directory, &target)?;
+        if json {
+            print_json(&report)?;
+        } else {
+            println!(
+                "{} · {}\n{}",
+                report.code,
+                visible(&report.path),
+                report.explanation
+            );
+            for stage in report.stages {
+                println!("\n{} · {}", stage.label, stage.object);
+                if let Some(preview) = stage.preview {
+                    for line in preview.lines() {
+                        println!("{}", visible(line));
+                    }
+                } else {
+                    println!("Vista previa no disponible.");
+                }
+            }
+            println!("Edita el archivo y usa git resolve para preparar el resultado.");
+        }
+        return Ok(0);
+    }
+    if action == "branches" {
+        let branches = git::branches(&directory)?;
+        if json {
+            print_json(&branches)?;
+        } else {
+            for branch in branches {
+                println!("{}", visible(&branch));
+            }
+        }
+        return Ok(0);
+    }
+    if !yes && !io::stdin().is_terminal() {
+        return bad("Usa --yes para autorizar cambios de Git en modo no interactivo.");
+    }
+    let edit = match action {
+        "commit" => {
+            let message = match message {
+                Some(message) => message,
+                None if io::stdin().is_terminal() => {
+                    print!("Mensaje de commit: ");
+                    io::stdout().flush()?;
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim_end().into()
+                }
+                None => return bad("Indica -m con el mensaje de commit."),
+            };
+            Edit::commit(&directory, message)?
+        }
+        "switch" => Edit::switch(&directory, target)?,
+        "pull" => Edit::sync(&directory, Transfer::Pull)?,
+        "push" => Edit::sync(&directory, Transfer::Push)?,
+        _ => {
+            let file_action = match action {
+                "unstage" => FileAction::Unstage,
+                "resolve" => FileAction::Resolve,
+                _ => FileAction::Stage,
+            };
+            if let Some(number) = number {
+                Edit::hunk(&directory, target, file_action, number, revision)?
+            } else {
+                Edit::file(&directory, target, file_action)?
+            }
+        }
+    };
+    let summary = edit
+        .summary
+        .lines()
+        .map(visible)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !yes && !confirm_action(&format!("{summary}\n¿Aplicar?"))? {
+        return Ok(0);
+    }
+    edit.apply()?;
+    println!("Acción de Git completada.");
+    Ok(0)
+}
+
 pub fn docker(args: &[OsString]) -> ResultCode {
     use mmaeterm_core::docker::{self, Kind, Query};
     if args.first().is_some_and(|arg| arg == "--help") {
@@ -994,7 +1158,7 @@ pub fn docker(args: &[OsString]) -> ResultCode {
             let container =
                 docker::Container::resolve(reference.to_str().ok_or("Contenedor inválido.")?)?;
             if !confirmed
-                && !confirm_docker(&format!(
+                && !confirm_action(&format!(
                     "¿{} {} en {}?",
                     action.label(),
                     visible(&container.name),
@@ -1093,7 +1257,7 @@ pub fn docker(args: &[OsString]) -> ResultCode {
     Ok(i32::from(report.status != "available"))
 }
 
-fn confirm_docker(prompt: &str) -> io::Result<bool> {
+fn confirm_action(prompt: &str) -> io::Result<bool> {
     print!("{prompt} [s/N] ");
     io::stdout().flush()?;
     let mut answer = String::new();
@@ -1204,7 +1368,7 @@ fn docker_compose(args: &[OsString]) -> ResultCode {
                 "{}",
                 preview.lines().map(visible).collect::<Vec<_>>().join("\n")
             );
-        } else if !confirm_docker(&preview.lines().map(visible).collect::<Vec<_>>().join("\n"))? {
+        } else if !confirm_action(&preview.lines().map(visible).collect::<Vec<_>>().join("\n"))? {
             return Ok(0);
         }
         compose.apply(action)?;

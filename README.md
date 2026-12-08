@@ -72,10 +72,10 @@ cargo run --locked -- shell powershell
 
 ## Integración con VS Code
 
-MMaeTerm 0.21.0 incluye una extensión autocontenida para VS Code en Windows x64. Instala el paquete con **Extensions: Install from VSIX** o desde CMD.
+MMaeTerm 0.22.0 incluye una extensión autocontenida para VS Code en Windows x64. Instala el paquete con **Extensions: Install from VSIX** o desde CMD.
 
 ~~~cmd
-code --install-extension "C:\Proyectos\Terminal\target\release\mmaeterm-vscode-0.21.0-win32-x64.vsix"
+code --install-extension "C:\Proyectos\Terminal\target\release\mmaeterm-vscode-0.22.0-win32-x64.vsix"
 ~~~
 
 En el desplegable de perfiles junto al botón + de la terminal integrada aparecen **MMaeTerm (PowerShell)**, **MMaeTerm (CMD)**, **MMaeTerm (PowerShell 7)** y **MMaeTerm (WSL)**. Para elegir uno como predeterminado, usa **Terminal: Select Default Profile**. Los perfiles usan los shells reales mediante ConPTY y el renderizador integrado de VS Code.
@@ -185,7 +185,23 @@ Las etiquetas se guardan por protocolo y puerto para el usuario de Windows. TCP 
 "C:\Proyectos\Terminal\target\release\mmaeterm.exe" docker inventory
 ~~~
 
-Git muestra rama, seguimiento, cambios y remotos con credenciales de URL omitidas. git diff acepta --staged, --path RUTA y --json. MMaeTerm evita ejecutar filtros externos de Git durante la inspección.
+En **Git** dentro de `mmaeterm ui git`, selecciona un archivo para ver los cambios de trabajo o los preparados. Selecciona el encabezado **Fragmento** para preparar o retirar solo ese bloque. Si el archivo es nuevo, binario, fue renombrado o usa filtros Git, usa la operación por archivo. En escritorio, **Herramientas → Git → Abrir consola Git** abre las mismas acciones en una pestaña.
+
+La vista **Conflicto** explica el tipo de conflicto y permite comparar la base y los lados disponibles. Edita el archivo y luego elige **Marcar resuelto** para preparar el resultado. **Commit**, **Ramas**, **Pull** y **Push** piden confirmación. Pull requiere un árbol limpio y solo hace avance rápido. Push usa la rama de seguimiento, envía el commit revisado y conserva las reglas de avance del remoto.
+
+~~~cmd
+mmaeterm git diff --path "src/main.rs" --hunks
+mmaeterm git stage "src/main.rs" --hunk 2
+mmaeterm git conflict "src/main.rs"
+mmaeterm git resolve "src/main.rs"
+mmaeterm git commit -m "Corrige el inicio"
+mmaeterm git branches
+mmaeterm git switch mi-rama
+mmaeterm git pull
+mmaeterm git push
+~~~
+
+Las rutas de las acciones son relativas a la raíz del repositorio. Si un script actúa a partir de un diff previo, pasa la revisión que muestra el encabezado con `--revision ID`. Git puede ejecutar los filtros, hooks y mecanismos de autenticación configurados durante una acción confirmada. La inspección evita filtros externos y omite credenciales de las URLs que muestra.
 
 `mmaeterm docker` abre los contenedores del motor local. Selecciona una fila y usa **Logs** (`l`), **stderr** (`b`), **Métricas** (`m`) o **Terminal** (`t`). La terminal interna usa `sh` en contenedores Linux y `cmd.exe` en Windows. Escribe `exit` para salir del contenedor. Las métricas muestran una muestra bajo demanda. Las acciones de ciclo de vida piden confirmación y requieren el motor local. El inventario de imágenes, redes y volúmenes está en `mmaeterm docker inventory`.
 
@@ -291,3 +307,5 @@ cargo build --workspace --release --locked
 ```
 
 El workspace contiene `crates/core` para iniciar shells, `crates/pty` para las sesiones ConPTY y `apps/cli` para la interfaz de comandos. El [checklist maestro](MMaeTerm_CHECKLIST_MAESTRO.md) conserva el alcance y los criterios de aceptación de las 13 etapas. El parser y el historial acotado están en crates/terminal. La ventana y el renderizado por software están en apps/desktop.
+
+El flujo [Windows de GitHub Actions](.github/workflows/windows.yml) comprueba formato, Clippy, pruebas Rust y Node y empaquetado VSIX en cada pull request y en los cambios a `main`. También se puede ejecutar manualmente desde Actions.
