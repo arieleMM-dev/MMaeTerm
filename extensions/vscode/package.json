@@ -1,0 +1,42 @@
+{
+  "name": "mmaeterm",
+  "displayName": "MMaeTerm",
+  "description": "Terminal y herramientas locales de desarrollo en Rust para Windows.",
+  "version": "0.21.0",
+  "publisher": "mmaeterm-local",
+  "engines": { "vscode": "^1.96.0" },
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "MMaeTerm ejecuta herramientas locales y tareas del proyecto cuando las solicitas."
+    },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "terminal": {
+      "profiles": [
+        { "id": "mmaeterm.powershell", "title": "MMaeTerm (PowerShell)", "icon": "terminal-powershell" },
+        { "id": "mmaeterm.cmd", "title": "MMaeTerm (CMD)", "icon": "terminal-cmd" },
+        { "id": "mmaeterm.pwsh", "title": "MMaeTerm (PowerShell 7)", "icon": "terminal-powershell" },
+        { "id": "mmaeterm.wsl", "title": "MMaeTerm (WSL)", "icon": "terminal-linux" }
+      ]
+    },
+    "configuration": {
+      "title": "MMaeTerm",
+      "properties": {
+        "mmaeterm.corePath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Ruta absoluta opcional a mmaeterm.exe. Vacío utiliza el núcleo incluido en el VSIX."
+        }
+      }
+    },
+    "commands": [
+      { "command": "mmaeterm.openConsole", "title": "Abrir consola", "category": "MMaeTerm" }
+    ]
+  }
+}

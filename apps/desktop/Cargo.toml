@@ -1,0 +1,16 @@
+[package]
+name = "mmaeterm-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fontdue = "0.9.3"
+minifb = { version = "0.28.0", default-features = false }
+mmaeterm-core = { path = "../../crates/core" }
+mmaeterm-pty = { path = "../../crates/pty" }
+mmaeterm-terminal = { path = "../../crates/terminal" }
+winapi = { version = "0.3.9", features = ["commctrl", "commdlg", "combaseapi", "dwmapi", "errhandlingapi", "libloaderapi", "objbase", "shellapi", "shobjidl", "shobjidl_core", "winbase", "winuser"] }
+
+[lints.rust]
+unsafe_code = "deny"

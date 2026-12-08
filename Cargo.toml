@@ -1,0 +1,12 @@
+[workspace]
+members = ["apps/cli", "apps/desktop", "crates/core", "crates/pty", "crates/terminal"]
+default-members = ["apps/cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.21.0"
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

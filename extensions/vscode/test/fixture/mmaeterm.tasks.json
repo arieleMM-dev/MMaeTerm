@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "tasks": {
+    "build": {
+      "program": "node",
+      "args": ["-e", "require('fs').writeFileSync('task-marker.txt', 'TASK-OK')"],
+      "timeout_seconds": 20
+    },
+    "slow": {
+      "program": "node",
+      "args": ["-e", "setInterval(()=>{},100)"],
+      "timeout_seconds": 30
+    }
+  }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "mmaeterm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+mmaeterm-core = { path = "../../crates/core" }
+mmaeterm-pty = { path = "../../crates/pty" }
+serde = "1"
+serde_json = "1"
+unicode-width = "0.2"
+winapi = { version = "0.3.9", features = ["consoleapi", "libloaderapi", "processenv", "shellapi", "synchapi", "winbase", "wincon"] }
+
+[lints.rust]
+unsafe_code = "deny"

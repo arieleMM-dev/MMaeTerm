@@ -1,0 +1,5 @@
+{
+  "name": "mmaeterm-vscode-fixture",
+  "version": "1.0.0",
+  "scripts": { "build": "node -e \"require('fs').writeFileSync('explorer-marker.txt', 'EXPLORER-OK')\"" }
+}

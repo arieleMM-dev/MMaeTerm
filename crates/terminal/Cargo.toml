@@ -1,0 +1,11 @@
+[package]
+name = "mmaeterm-terminal"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+vt100 = "0.18.1"
+
+[lints]
+workspace = true
