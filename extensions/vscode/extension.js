@@ -52,11 +52,14 @@ function activate(context) {
         }));
     }
 
-    context.subscriptions.push(vscode.commands.registerCommand("mmaeterm.openConsole", () => guarded(async () => {
+    async function openConsole(tab) {
         const terminalCwd = vscode.window.activeTerminal?.shellIntegration?.cwd;
         const editor = vscode.window.activeTextEditor?.document.uri;
         const withinWorkspace = uri => uri?.scheme === "file" && vscode.workspace.getWorkspaceFolder(uri);
-        const { executable } = await connect();
+        const { executable, capabilities } = await connect();
+        if (tab && !capabilities.operations?.includes(tab)) {
+            throw new Error("El núcleo instalado no incluye esa herramienta.");
+        }
         let cwd;
         if (withinWorkspace(terminalCwd)) cwd = terminalCwd.fsPath;
         else if (withinWorkspace(editor)) cwd = path.dirname(editor.fsPath);
@@ -69,16 +72,23 @@ function activate(context) {
             cwd = folder?.uri.fsPath;
         }
         const terminal = vscode.window.createTerminal({
-            name: "MMaeTerm",
+            name: { usage: "MMaeTerm · Consumo", http: "MMaeTerm · HTTP", health: "MMaeTerm · Salud", logs: "MMaeTerm · Registros" }[tab] || "MMaeTerm",
             shellPath: executable,
-            shellArgs: ["ui"],
+            shellArgs: tab ? ["ui", tab] : ["ui"],
             cwd,
             iconPath: new vscode.ThemeIcon("terminal"),
             env: environment(executable)
         });
         terminal.show();
         return terminal;
-    })));
+    }
+    context.subscriptions.push(
+        vscode.commands.registerCommand("mmaeterm.openConsole", () => guarded(() => openConsole())),
+        vscode.commands.registerCommand("mmaeterm.openUsage", () => guarded(() => openConsole("usage"))),
+        vscode.commands.registerCommand("mmaeterm.openHttp", () => guarded(() => openConsole("http"))),
+        vscode.commands.registerCommand("mmaeterm.openHealth", () => guarded(() => openConsole("health"))),
+        vscode.commands.registerCommand("mmaeterm.openLogs", () => guarded(() => openConsole("logs"))),
+    );
 }
 
 module.exports = { activate };

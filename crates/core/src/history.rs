@@ -1,5 +1,6 @@
 //! Local run metadata and cancellation requests for MMaeTerm-owned tasks.
 use crate::{
+    logs::{Capture, Channel},
     processes,
     tasks::{Outcome, Plan},
 };
@@ -54,6 +55,7 @@ pub struct Tracker {
     record_path: PathBuf,
     cancel_path: PathBuf,
     record: Mutex<RunRecord>,
+    capture: Mutex<Option<Capture>>,
     start: Instant,
 }
 
@@ -105,12 +107,29 @@ impl Tracker {
             record_path,
             cancel_path,
             record: Mutex::new(record),
+            capture: Mutex::new(None),
             start: Instant::now(),
         })
     }
 
     pub fn id(&self) -> String {
         self.record.lock().unwrap().id.clone()
+    }
+
+    pub fn enable_logs(&mut self) -> io::Result<()> {
+        let capture = Capture::open(&self.record_path.with_extension("jsonl"))?;
+        *self.capture.get_mut().unwrap() = Some(capture);
+        Ok(())
+    }
+
+    pub(crate) fn output(&self, step: &str, channel: Channel, message: &str) {
+        let mut capture = self.capture.lock().unwrap();
+        if let Some(writer) = capture.as_mut()
+            && let Err(error) = writer.append(step, channel, message)
+        {
+            *capture = None;
+            eprintln!("MMaeTerm: se interrumpió la captura de registros: {error}");
+        }
     }
 
     pub fn cancel_requested(&self) -> bool {
@@ -246,6 +265,10 @@ fn record_path(folder: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(folder.join(format!("{id}.json")))
 }
 
+pub(crate) fn log_file(id: &str) -> io::Result<PathBuf> {
+    Ok(record_path(&folder()?, id)?.with_extension("jsonl"))
+}
+
 fn records(folder: &Path) -> io::Result<History> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -311,7 +334,9 @@ fn prune(folder: &Path) {
             .skip(RETAIN_FINISHED)
         {
             if let Ok(path) = record_path(folder, &record.id) {
-                let _ = fs::remove_file(path);
+                if fs::remove_file(&path).is_ok() {
+                    let _ = fs::remove_file(path.with_extension("jsonl"));
+                }
                 let _ = fs::remove_file(folder.join(format!("{}.cancel", record.id)));
             }
         }

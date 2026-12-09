@@ -1,6 +1,8 @@
 use crate::appearance::Theme;
 use crate::productivity::{self, Launch, Target};
-use mmaeterm_core::{docker, doctor, git, port_context, ports, process_control};
+use mmaeterm_core::{
+    docker, doctor, git, health, http, port_context, ports, process_control, usage,
+};
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -18,10 +20,14 @@ pub enum View {
     Commands,
     Resources,
     Workspaces,
+    Usage,
+    Http,
+    Health,
+    Logs,
 }
 
 impl View {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::Ports,
         Self::Docker,
         Self::Environment,
@@ -31,6 +37,10 @@ impl View {
         Self::Commands,
         Self::Resources,
         Self::Workspaces,
+        Self::Usage,
+        Self::Http,
+        Self::Health,
+        Self::Logs,
     ];
 
     pub fn name(self) -> &'static str {
@@ -44,6 +54,10 @@ impl View {
             Self::Commands => "Comandos",
             Self::Resources => "Recursos",
             Self::Workspaces => "Workspaces",
+            Self::Usage => "Consumo",
+            Self::Http => "HTTP",
+            Self::Health => "Salud",
+            Self::Logs => "Registros",
         }
     }
 
@@ -58,6 +72,10 @@ impl View {
             Self::Commands => "commands",
             Self::Resources => "resources",
             Self::Workspaces => "workspaces",
+            Self::Usage => "usage",
+            Self::Http => "http",
+            Self::Health => "health",
+            Self::Logs => "logs",
         }
     }
 }
@@ -117,6 +135,7 @@ pub enum Item {
 
 pub enum Request {
     Load(View, PathBuf, bool),
+    Usage(usage::Period),
     Port(SocketAddr, Option<u32>),
     InspectPort(ports::Protocol, u16, Option<u32>),
     ResolvePortStop(ports::Protocol, u16, Option<u32>),
@@ -149,6 +168,7 @@ pub enum Reply {
 impl Request {
     pub fn run(self) -> io::Result<Reply> {
         match self {
+            Self::Usage(period) => usage_content(&period).map(Reply::Content),
             Self::TaskPlan(directory, target) => target
                 .preview(&directory)
                 .map(|(content, launch)| Reply::TaskPlan(content, launch)),
@@ -391,8 +411,139 @@ pub fn themes() -> Content {
     }
 }
 
+fn usage_content(period: &usage::Period) -> io::Result<Content> {
+    let report = usage::report(None, period)?;
+    let mut rows = Vec::new();
+    if report.status == "unconfigured" {
+        rows.push(Row::text(
+            "Selecciona una fuente local",
+            "mmaeterm usage source set --codex-local",
+        ));
+    } else {
+        let totals = report.totals;
+        rows.push(Row::text("Tokens", totals.line()));
+        rows.push(Row::text(
+            format!("{} tokens totales", usage::metric(totals.total)),
+            format!(
+                "{} razonamiento · incluido en la salida",
+                usage::metric(totals.reasoning)
+            ),
+        ));
+        rows.push(Row::text(
+            format!("{} hilos con uso", report.coverage.threads),
+            format!(
+                "{} registros · {} archivos",
+                report.coverage.events, report.coverage.files
+            ),
+        ));
+        rows.push(Row::text("Facturación N/D", "Modalidad y gasto facturado"));
+        rows.extend(
+            report
+                .notes()
+                .into_iter()
+                .skip(1)
+                .map(|note| Row::text(note, "")),
+        );
+        if !report.groups.is_empty() {
+            rows.push(Row::text(
+                "Consumo por modelo del contexto",
+                "Proveedor · nivel · tokens totales",
+            ));
+            rows.extend(report.groups.iter().map(|group| {
+                Row::text(
+                    group.model.as_deref().unwrap_or("N/D"),
+                    format!(
+                        "{} · {} · {}",
+                        group.provider.as_deref().unwrap_or("N/D"),
+                        group.effort.as_deref().unwrap_or("N/D"),
+                        usage::metric(group.tokens.total)
+                    ),
+                )
+            }));
+        }
+        if !report.days.is_empty() {
+            rows.push(Row::text(
+                "Actividad diaria · hasta 14 días con uso",
+                "Caché incluida en la entrada",
+            ));
+            for (date, chart) in report.daily_chart() {
+                rows.push(Row::text(date, chart));
+            }
+        }
+    }
+    Ok(Content {
+        heading: "Consumo de Codex".into(),
+        context: format!("{} · lectura {}", report.period, report.read_at_utc),
+        rows,
+    })
+}
+
 fn load(view: View, directory: &Path, system: bool) -> io::Result<Content> {
     match view {
+        View::Logs => Ok(Content {
+            heading: "Centro de registros".into(),
+            context: "npm, tareas y contenedores".into(),
+            rows: vec![Row::text(
+                "Captura la salida de una tarea",
+                "mmaeterm tasks run NOMBRE --record-logs",
+            )],
+        }),
+        View::Health => {
+            let plan = match health::Plan::load(directory) {
+                Ok(plan) => plan,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Content {
+                        heading: "Salud del proyecto".into(),
+                        context: "Comprobaciones locales".into(),
+                        rows: vec![Row::text(
+                            "Crea la configuración desde tu consola",
+                            "mmaeterm health init",
+                        )],
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            Ok(Content {
+                heading: "Salud del proyecto".into(),
+                context: format!(
+                    "{} comprobaciones · monitor bajo demanda",
+                    plan.checks().count()
+                ),
+                rows: plan
+                    .checks()
+                    .map(|item| Row::text(item.name, format!("{} · {}", item.kind, item.target)))
+                    .collect(),
+            })
+        }
+        View::Http => {
+            let collection = match http::Catalog::load(directory) {
+                Ok(collection) => collection,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Content {
+                        heading: "Sin colección HTTP".into(),
+                        context: "Peticiones por proyecto".into(),
+                        rows: vec![Row::text(
+                            "Crea la colección en tu consola",
+                            "mmaeterm http init",
+                        )],
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            let inventory = collection.inventory(None)?;
+            Ok(Content {
+                heading: "Peticiones HTTP".into(),
+                context: format!(
+                    "Entorno inicial · {}",
+                    inventory.active_environment.unwrap_or("—")
+                ),
+                rows: inventory
+                    .requests
+                    .into_iter()
+                    .map(|request| Row::text(request.name, request.method.name()))
+                    .collect(),
+            })
+        }
         View::Workspaces => {
             let profiles = mmaeterm_core::workspace::list()?;
             let last = mmaeterm_core::workspace::last()?;
@@ -427,6 +578,7 @@ fn load(view: View, directory: &Path, system: bool) -> io::Result<Content> {
         View::Tasks => productivity::load_tasks(directory),
         View::Commands => productivity::load_commands(directory),
         View::Resources => Ok(Content::default()),
+        View::Usage => usage_content(&usage::Period::default()),
         View::Appearance => Ok(themes()),
         View::Ports => {
             let filter = ports::Filter {

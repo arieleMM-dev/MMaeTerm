@@ -29,9 +29,13 @@ Abre **Herramientas** en la barra superior o pulsa **Ctrl+Shift+U**. En una vent
 - **Tareas** reúne los scripts npm, las tareas configuradas y las acciones del proyecto. Elige **Ver plan** y luego **Abrir ejecución** para confirmar en una pestaña dedicada. El historial muestra etapas, resultados y cancelación de ejecuciones activas.
 - **Comandos** permite buscar por categoría o texto con `/`. Selecciona **Preparar** para editar los argumentos de `mmaeterm`, **Revisar** para comprobarlos y **Ejecutar** para abrir una pestaña de salida. Las pestañas de salida conservan el resultado y el código al terminar.
 - **Recursos** muestra gráficas de CPU y RAM de Windows y los procesos ordenados por uso. Puedes pausar, cambiar la frecuencia entre 1, 2 y 5 segundos, y retener 30, 60 o 120 muestras durante la sesión. **Historial** muestra las muestras conservadas.
+- **Consumo** muestra tokens observados de Codex, agrupados por modelo y nivel, y su actividad diaria. Abre la vista después de seleccionar la fuente local.
+- **HTTP** muestra las peticiones guardadas del proyecto. **Abrir cliente HTTP** lanza una pestaña para cambiar de entorno, revisar una petición y examinar su respuesta.
+- **Salud** reúne las comprobaciones locales del proyecto. **Abrir monitor de salud** abre la vista para hacer una muestra, vigilar cambios y consultar alertas.
+- **Registros** abre el centro de npm, tareas administradas y Docker en una pestaña de la terminal.
 - **Workspaces** abre carpetas mediante el selector de Windows y recupera perfiles en ventanas nuevas. Usa **Guardar como** para crear un perfil con la distribución actual, o **Ctrl+Shift+S** para actualizar el perfil de la ventana.
 
-Con el panel enfocado, usa 1 a 9 para cambiar de pestaña y ↑/↓ para seleccionar. En Workspaces, `f` abre el selector de carpetas. En Temas, Enter aplica la opción seleccionada y la tecla `a` abre el selector de acento.
+Con el panel enfocado, usa 1 a 9 para cambiar de pestaña, 0 para Consumo y ↑/↓ para seleccionar. En Workspaces, `f` abre el selector de carpetas. En Temas, Enter aplica la opción seleccionada y la tecla `a` abre el selector de acento.
 
 | Atajo | Acción |
 |---|---|
@@ -72,15 +76,15 @@ cargo run --locked -- shell powershell
 
 ## Integración con VS Code
 
-MMaeTerm 0.22.0 incluye una extensión autocontenida para VS Code en Windows x64. Instala el paquete con **Extensions: Install from VSIX** o desde CMD.
+MMaeTerm 0.26.0 incluye una extensión autocontenida para VS Code en Windows x64. Instala el paquete con **Extensions: Install from VSIX** o desde CMD.
 
 ~~~cmd
-code --install-extension "C:\Proyectos\Terminal\target\release\mmaeterm-vscode-0.22.0-win32-x64.vsix"
+code --install-extension "C:\Proyectos\Terminal\target\release\mmaeterm-vscode-0.26.0-win32-x64.vsix"
 ~~~
 
 En el desplegable de perfiles junto al botón + de la terminal integrada aparecen **MMaeTerm (PowerShell)**, **MMaeTerm (CMD)**, **MMaeTerm (PowerShell 7)** y **MMaeTerm (WSL)**. Para elegir uno como predeterminado, usa **Terminal: Select Default Profile**. Los perfiles usan los shells reales mediante ConPTY y el renderizador integrado de VS Code.
 
-Abre un perfil MMaeTerm dentro de tu proyecto y ejecuta `mmaeterm ui`, o usa **MMaeTerm: Abrir consola** desde la paleta. Las pestañas **Puertos**, **Docker**, **Entorno**, **Tareas**, **Git**, **Comandos** y **Recursos** se abren dentro de la terminal. Haz clic en ellas o muévete con Tab y las flechas. Pulsa `q` para volver al shell.
+Abre un perfil MMaeTerm dentro de tu proyecto y ejecuta `mmaeterm ui`, o usa **MMaeTerm: Abrir consola** desde la paleta. Las pestañas **Puertos**, **Docker**, **Entorno**, **Tareas**, **Git**, **Comandos**, **Recursos**, **Consumo**, **HTTP**, **Salud** y **Registros** se abren dentro de la terminal. Haz clic en ellas o muévete con Tab y las flechas. Pulsa `q` para volver al shell.
 
 Desde un perfil MMaeTerm puedes abrir **Comandos** con `mmaeterm commands`. Escribe `/` para filtrar por categoría o texto. Selecciona un comando con Enter para ver sus opciones y editar los argumentos. Pulsa Enter para revisarlos y `s` para ejecutar en la carpeta del proyecto. La salida aparece en la misma terminal.
 
@@ -89,6 +93,77 @@ La consola detecta el proyecto desde la carpeta de trabajo, incluso al abrirla e
 Los workspaces guardados se consultan con `mmaeterm workspace list` y se abren en Desktop con `mmaeterm workspace open NOMBRE`. Puedes usar la consola interactiva desde un proyecto aunque todavía no lo hayas guardado como workspace.
 
 La extensión incluye el CLI y Desktop de la misma versión. Si tienes otra instalación, puedes seleccionar su CLI mediante la configuración de usuario `mmaeterm.corePath`. La extensión verifica la compatibilidad del protocolo local con `mmaeterm capabilities --json`. El código de la extensión y su empaquetador están en `extensions/vscode`.
+
+## Cliente HTTP
+
+Desde el proyecto, `mmaeterm http init` crea una plantilla editable llamada `mmaeterm.http.json`. Una colección contiene peticiones y entornos. Usa **MMaeTerm: Abrir cliente HTTP** en la paleta de VS Code o **Herramientas → HTTP → Abrir cliente HTTP** en escritorio. En la consola, **e** cambia el entorno, **Enter** abre la vista previa y **s** envía.
+
+~~~cmd
+mmaeterm http init
+mmaeterm http list
+mmaeterm http plan salud --env local
+mmaeterm http run salud --env local
+mmaeterm http GET http://127.0.0.1:3000/health --json
+~~~
+
+La plantilla incluye una petición y dos entornos de ejemplo. Ajusta el puerto y la ruta a tu servicio. Puedes guardar objetos JSON en `body` y referencias como `{{base}}` en la URL. Para una cabecera que necesita un secreto, guarda el nombre de la variable, por ejemplo `"X-API-Key": {"env":"MI_API_KEY"}`. Para Bearer usa `"bearer_env": "MI_TOKEN"`. Define esas variables en el entorno de la terminal que envía la petición.
+
+El informe muestra estado, duración, cabeceras y cuerpo. Los errores HTTP conservan su respuesta. El transporte usa curl de Windows y conserva la verificación TLS. Presenta las redirecciones para revisión. La respuesta admite hasta 1 MiB y el tiempo de espera se puede ajustar de 1 a 30 segundos. En scripts, `--yes` autoriza el envío y `--json` devuelve el informe completo.
+
+## Salud del proyecto
+
+Ejecuta `mmaeterm health init` en tu proyecto para crear `mmaeterm.health.json`. La plantilla apunta al puerto local 4321 y a `/health`. Ajusta la URL al endpoint real de tu servicio. Puedes configurar comprobaciones independientes de HTTP, TCP y tareas de MMaeTerm.
+
+~~~cmd
+mmaeterm health init
+mmaeterm health plan
+mmaeterm health check
+mmaeterm ui health
+~~~
+
+En la vista Salud, **r** hace una comprobación, **p** inicia o pausa el monitor y **a** muestra las alertas si están activadas. **l** recarga la configuración y pausa el monitor. Cambiar de vista pausa el seguimiento periódico. En VS Code también puedes abrir **MMaeTerm: Abrir Salud del proyecto**.
+
+Usa el tipo `task` para comprobar si un paso ejecutado mediante `mmaeterm tasks run` sigue activo. Por ejemplo, `{"type":"task","task":"api"}` verifica el paso `api`. Con `{"type":"task_port","task":"api","address":"127.0.0.1:4321"}` compruebas si ese puerto pertenece al proceso o a un descendiente de la tarea. Si pertenece a otro proceso, aparece un conflicto.
+
+Las comprobaciones HTTP y TCP usan direcciones locales de loopback, como `127.0.0.1` o `[::1]`. HTTP espera un código 2xx por defecto y admite un código explícito con `status`. Con `"alerts":true` y `"failure_threshold":2`, una caída o un conflicto emite un aviso tras dos muestras consecutivas. La recuperación aparece al volver a un estado disponible.
+
+Para pruebas o scripts, `mmaeterm health wait --timeout 30 --json` espera que todas las comprobaciones estén disponibles. `check` y `wait` usan código de salida 2 cuando la comprobación termina sin estar disponible. `mmaeterm health watch --samples 5 --json` produce una línea JSON por muestra con las alertas correspondientes.
+
+## Centro de registros
+
+Ejecuta una tarea con `--record-logs` o elige **Guardar salida** en la pestaña Tareas. La captura es local y optativa por ejecución. Guarda hasta 512 KiB de los mensajes que las tareas escriben en stdout y stderr. Evita activar la captura en tareas que impriman credenciales. MMaeTerm conserva la captura junto a su entrada del historial.
+
+~~~cmd
+mmaeterm project run dev --record-logs
+mmaeterm tasks run api --record-logs
+mmaeterm ui logs
+mmaeterm logs --source npm --level error --since 60 --contains conexión
+mmaeterm logs --container mi-api --container mi-base --limit 50
+mmaeterm logs --session ID --json
+mmaeterm logs report --output diagnostico.json
+~~~
+
+Abre **MMaeTerm: Abrir centro de registros** en VS Code o **Herramientas → Registros** en escritorio. Pulsa **r** para actualizar, **/** para buscar texto, **o** para cambiar de origen, **n** para cambiar de nivel, **t** para alternar el intervalo y **s** para filtrar por la sesión de la línea seleccionada. **Enter** muestra el mensaje completo que se capturó. La severidad se estima con el prefijo del mensaje y su canal. La vista reciente consulta hasta 20 ejecuciones con captura.
+
+En la pestaña Docker, selecciona un contenedor y pulsa **j** para añadirlo a Registros. Puedes consultar hasta tres contenedores elegidos, con hasta 300 líneas recientes por contenedor. MMaeTerm consulta esa salida bajo demanda y la muestra en UTC. [Documentación de Docker sobre registros](https://docs.docker.com/reference/cli/docker/container/logs/).
+
+El informe incluye tecnologías detectadas, disponibilidad de herramientas, cantidad de puertos del proyecto, comprobaciones de salud configuradas y estado de las últimas ejecuciones. Sus campos están limitados a etiquetas conocidas, estados y totales. Las rutas, los argumentos, las variables de entorno y el contenido de los registros quedan fuera del informe. `--output` crea un archivo nuevo y rechaza destinos existentes.
+
+## Consumo local de Codex
+
+Selecciona la carpeta de sesiones para que **Herramientas → Consumo** en escritorio y **MMaeTerm: Consultar consumo de Codex** en VS Code puedan leerla bajo demanda. También puedes pasar un archivo `rollout-*.jsonl` o directorio con `--source` para una sola consulta. La configuración guarda la ruta elegida. `source clear` retira esa selección.
+
+~~~cmd
+mmaeterm usage source set --codex-local
+mmaeterm ui usage
+mmaeterm usage --days 7
+mmaeterm usage --from 2026-12-01 --until 2026-12-08 --json
+mmaeterm usage --days all --csv > consumo.csv
+~~~
+
+Los periodos son inclusivos y usan UTC. En la consola, **p** cambia entre 7, 30, 90 días y todo el historial accesible. La caché forma parte de la entrada, y el razonamiento forma parte de la salida. La fecha de lectura y la procedencia acompañan las cifras. El modelo y el nivel se atribuyen al contexto de turno que aporta el registro.
+
+La lectura procesa estadísticas locales de Codex y descarta prompts, contenido de respuestas, rutas de trabajo e identificadores en los reportes. Los registros por respuesta tienen prioridad en los hilos con formatos mixtos, lo que puede omitir eventos antiguos. Se informan los truncamientos, formatos incompletos y límites de lectura. Los valores sin datos aparecen como **N/D**, incluida la modalidad de pago y cualquier gasto facturado. Esta lectura no consulta cuentas, cuotas ni historiales de otros proveedores.
 
 ## Usar el comando mmaeterm desde CMD o PowerShell
 

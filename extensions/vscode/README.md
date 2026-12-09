@@ -1,6 +1,6 @@
 # MMaeTerm para VS Code
 
-MMaeTerm 0.22.0 para Windows x64. En el desplegable junto al botón + de la terminal integrada encontrarás los perfiles **MMaeTerm (PowerShell)**, **MMaeTerm (CMD)**, **MMaeTerm (PowerShell 7)** y **MMaeTerm (WSL)**. También puedes elegir uno con **Terminal: Select Default Profile**.
+MMaeTerm 0.26.0 para Windows x64. En el desplegable junto al botón + de la terminal integrada encontrarás los perfiles **MMaeTerm (PowerShell)**, **MMaeTerm (CMD)**, **MMaeTerm (PowerShell 7)** y **MMaeTerm (WSL)**. También puedes elegir uno con **Terminal: Select Default Profile**.
 
 ## Consola interactiva
 
@@ -13,6 +13,10 @@ Abre un perfil MMaeTerm en la carpeta de tu proyecto y ejecuta `mmaeterm ui`. Ta
 - **Git** muestra la rama, los cambios y el diff del archivo seleccionado.
 - **Comandos** permite buscar de forma difusa por categoría, editar argumentos y revisar el comando antes de ejecutarlo. Ábrelo con `mmaeterm commands` en un perfil MMaeTerm. Desde el shell también dispones de `mmaeterm history`, `mmaeterm snippets` y `mmaeterm complete`.
 - **Recursos** muestra CPU, RAM y procesos en vivo con pausa, orden e historial de la sesión. Ábrelo con `mmaeterm monitor`.
+- **Consumo** muestra el historial local de tokens de Codex por modelo y nivel. Selecciona la fuente con `mmaeterm usage source set --codex-local` y abre **MMaeTerm: Consultar consumo de Codex** desde la paleta. Los datos de facturación ausentes aparecen como N/D.
+- **HTTP** permite revisar, enviar e inspeccionar las peticiones del proyecto. Crea una colección con `mmaeterm http init` y abre **MMaeTerm: Abrir cliente HTTP** desde la paleta.
+- **Salud** comprueba la disponibilidad de tus servicios locales y permite activar alertas. Configúrala con `mmaeterm health init` y abre **MMaeTerm: Abrir Salud del proyecto**.
+- **Registros** reúne la salida de tareas y npm capturada con `--record-logs` y los contenedores que elijas. Abre **MMaeTerm: Abrir centro de registros** desde la paleta.
 
 Puedes abrir una pestaña directamente con `mmaeterm ports`, `mmaeterm docker`, `mmaeterm doctor`, `mmaeterm tasks` o `mmaeterm git`. Los comandos `mmaeterm workspace list` y `mmaeterm processes` se usan desde el shell.
 
@@ -22,4 +26,4 @@ Las terminales de Windows incluyen el directorio del núcleo en PATH. En WSL usa
 
 ## Desarrollar
 
-Compila el workspace Rust en release y ejecuta `extensions/vscode/package.ps1` desde PowerShell. Instala el paquete local con **Extensions: Install from VSIX**. Para verificarlo, ejecuta `node --test extensions/vscode/test/core.test.js` y `extensions/vscode/test/run.ps1 -VsixPath target/release/mmaeterm-vscode-0.22.0-win32-x64.vsix`. Añade `-WithWsl` si hay una distribución WSL configurada.
+Compila el workspace Rust en release y ejecuta `extensions/vscode/package.ps1` desde PowerShell. Instala el paquete local con **Extensions: Install from VSIX**. Para verificarlo, ejecuta `node --test extensions/vscode/test/core.test.js` y `extensions/vscode/test/run.ps1 -VsixPath target/release/mmaeterm-vscode-0.26.0-win32-x64.vsix`. Añade `-WithWsl` si hay una distribución WSL configurada.

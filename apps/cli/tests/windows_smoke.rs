@@ -276,6 +276,176 @@ fn git_console_prepares_a_hunk_only_after_explicit_confirmation() {
 }
 
 #[test]
+fn log_console_supports_keyboard_filters() {
+    exercise_ui(&["ui", "logs"], |wait_for, send| {
+        wait_for("Centro de registros");
+        send(b"n");
+        wait_for("Todos los orígenes · ERROR");
+        send(b"o");
+        wait_for("npm · ERROR");
+        send(b"t");
+        wait_for("npm · ERROR · 15 min");
+        send(b"/fixture\r");
+        wait_for("15 min · «fixture»");
+        send(b"q");
+    });
+}
+
+#[test]
+fn health_console_starts_only_on_request_and_pauses_polling() {
+    use std::fs;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let fixture = Fixture(
+        std::env::temp_dir().join(format!("mmaeterm-health-ui-{}-{stamp}", std::process::id())),
+    );
+    fs::create_dir(&fixture.0).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::write(
+        fixture.0.join("mmaeterm.health.json"),
+        serde_json::json!({
+            "version":1, "interval_ms":1000,
+            "checks":{"web":{"type":"tcp","address":listener.local_addr().unwrap().to_string()}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    exercise_ui(
+        &["ui", "health", "--cwd", fixture.0.to_str().unwrap()],
+        |wait_for, send| {
+            wait_for("Listo para comprobar");
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            send(b"p");
+            let deadline = Instant::now() + Duration::from_secs(6);
+            loop {
+                match listener.accept() {
+                    Ok((socket, _)) => {
+                        drop(socket);
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "El monitor no inició la muestra."
+                        );
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            wait_for("web · Disponible");
+            send(b"p");
+            wait_for("Monitor en pausa");
+            std::thread::sleep(Duration::from_millis(1150));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            send(b"q");
+        },
+    );
+}
+
+#[test]
+fn http_console_switches_environment_and_sends_only_after_confirmation() {
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let fixture = Fixture(
+        std::env::temp_dir().join(format!("mmaeterm-http-ui-{}-{stamp}", std::process::id())),
+    );
+    fs::create_dir(&fixture.0).unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    fs::write(
+        fixture.0.join("mmaeterm.http.json"),
+        serde_json::json!({
+            "version":1, "default_environment":"local", "environments":{
+                "local":{"base":base,"prefix":"local"}, "test":{"base":base,"prefix":"test"}
+            },
+            "requests":{"salud":{"method":"GET","url":"{{base}}/{{prefix}}/health"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    exercise_ui(
+        &["ui", "http", "--cwd", fixture.0.to_str().unwrap()],
+        |wait_for, send| {
+            wait_for("Peticiones HTTP · local");
+            send(b"e");
+            wait_for("Peticiones HTTP · test");
+            send(b"\r");
+            wait_for("Enviar [s]");
+            wait_for("/test/health");
+            send(b"\r");
+            std::thread::sleep(Duration::from_millis(180));
+            assert_eq!(
+                server.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            send(b"s");
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut socket = loop {
+                match server.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "La petición confirmada no llegó al servidor de prueba."
+                        );
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(reader.read_until(b'\n', &mut request).unwrap() > 0);
+            }
+            assert!(request.starts_with(b"GET /test/health HTTP/"));
+            socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 14\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ready\":true}").unwrap();
+            wait_for("HTTP 202");
+            send(b"q");
+        },
+    );
+}
+
+#[test]
 fn command_explorer_filters_edits_and_requires_confirmation() {
     let output = exercise_ui(&["commands"], |wait_for, send| {
         wait_for(" /  Comandos");

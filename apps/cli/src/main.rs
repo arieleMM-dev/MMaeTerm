@@ -20,10 +20,18 @@ mod tools;
 #[cfg(windows)]
 mod activity;
 #[cfg(windows)]
+mod health;
+#[cfg(windows)]
+mod http;
+#[cfg(windows)]
+mod logs;
+#[cfg(windows)]
 mod productivity;
 #[cfg(windows)]
 mod screen;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod usage;
 #[cfg(windows)]
 mod workflows;

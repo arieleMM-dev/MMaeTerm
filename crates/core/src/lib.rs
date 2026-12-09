@@ -24,13 +24,19 @@ pub mod commands;
 #[cfg(windows)]
 pub mod complete;
 #[cfg(windows)]
+pub mod health;
+#[cfg(windows)]
 pub mod history;
+#[cfg(windows)]
+pub mod http;
 #[cfg(windows)]
 mod job;
 #[cfg(windows)]
 pub mod keybindings;
 #[cfg(windows)]
 pub mod library;
+#[cfg(windows)]
+pub mod logs;
 #[cfg(windows)]
 pub mod monitor;
 #[cfg(windows)]
@@ -39,5 +45,7 @@ pub mod process_control;
 pub mod processes;
 #[cfg(windows)]
 pub mod tasks;
+#[cfg(windows)]
+pub mod usage;
 #[cfg(windows)]
 pub mod workspace;

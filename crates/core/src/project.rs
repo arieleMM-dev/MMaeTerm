@@ -51,6 +51,8 @@ const MARKERS: &[(&str, &str)] = &[
     ("deno.json", "deno"),
     ("deno.jsonc", "deno"),
     ("mmaeterm.tasks.json", "tasks"),
+    ("mmaeterm.http.json", "http"),
+    ("mmaeterm.health.json", "health"),
     ("Dockerfile", "docker"),
     ("compose.yaml", "compose"),
     ("compose.yml", "compose"),

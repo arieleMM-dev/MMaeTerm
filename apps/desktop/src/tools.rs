@@ -6,7 +6,7 @@ use crate::render::{Renderer, Surface};
 use crate::tool_data::{Content, Item, Reply, Request, View, themes};
 use minifb::Window;
 use mmaeterm_core::{commands, monitor::Monitor};
-use mmaeterm_core::{docker, port_context, process_control};
+use mmaeterm_core::{docker, port_context, process_control, usage};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -72,6 +72,10 @@ enum Action {
     Stats,
     DockerTerminal,
     GitConsole,
+    HttpConsole,
+    HealthConsole,
+    LogsConsole,
+    UsagePeriod,
     Compose(Option<docker::ComposeAction>),
     Docker(docker::Action),
     Diff(bool),
@@ -121,6 +125,7 @@ pub struct Tools {
     launch_requested: bool,
     cancel_run: Option<(String, String)>,
     monitor: Monitor,
+    usage_period: usage::Period,
     workspace_name: Option<String>,
     workspace_previous_view: Option<String>,
     workspace_action: Option<WorkspaceAction>,
@@ -153,6 +158,7 @@ impl Tools {
             launch_requested: false,
             cancel_run: None,
             monitor: Monitor::new(Duration::from_secs(2), 30),
+            usage_period: usage::Period::default(),
             workspace_name: None,
             workspace_previous_view: None,
             workspace_action: None,
@@ -230,7 +236,14 @@ impl Tools {
         if self.visible
             && matches!(
                 self.view,
-                View::Ports | View::Environment | View::Git | View::Tasks | View::Commands
+                View::Ports
+                    | View::Environment
+                    | View::Git
+                    | View::Tasks
+                    | View::Commands
+                    | View::Http
+                    | View::Health
+                    | View::Logs
             )
         {
             self.notice.clear();
@@ -463,11 +476,15 @@ impl Tools {
         }
         if self.reload && self.worker.is_none() {
             self.reload = false;
-            self.send(Request::Load(
-                self.view,
-                self.directory.clone(),
-                self.system,
-            ));
+            if self.view == View::Usage {
+                self.send(Request::Usage(self.usage_period.clone()));
+            } else {
+                self.send(Request::Load(
+                    self.view,
+                    self.directory.clone(),
+                    self.system,
+                ));
+            }
             changed = true;
         }
         changed
@@ -568,6 +585,18 @@ impl Tools {
         };
         if self.view == View::Git {
             buttons.push(("Abrir consola Git", Action::GitConsole));
+        }
+        if self.view == View::Http {
+            buttons.push(("Abrir cliente HTTP", Action::HttpConsole));
+        }
+        if self.view == View::Health {
+            buttons.push(("Abrir monitor de salud", Action::HealthConsole));
+        }
+        if self.view == View::Logs {
+            buttons.push(("Abrir centro de registros", Action::LogsConsole));
+        }
+        if self.view == View::Usage {
+            buttons.push(("Cambiar periodo", Action::UsagePeriod));
         }
         if self.view == View::Ports {
             buttons.push((
@@ -855,12 +884,26 @@ impl Tools {
                     });
                 }
             }
-            Action::GitConsole => {
+            Action::GitConsole
+            | Action::HttpConsole
+            | Action::HealthConsole
+            | Action::LogsConsole => {
+                let (title, tab) = match action {
+                    Action::GitConsole => ("Git", "git"),
+                    Action::HttpConsole => ("HTTP", "http"),
+                    Action::HealthConsole => ("Salud", "health"),
+                    _ => ("Registros", "logs"),
+                };
                 self.launch = Some(Launch {
-                    title: "Git".into(),
-                    args: vec!["ui".into(), "git".into()],
+                    title: title.into(),
+                    args: vec!["ui".into(), tab.into()],
                     directory: self.directory.clone(),
                 });
+            }
+            Action::UsagePeriod => {
+                self.usage_period = self.usage_period.next();
+                self.notice.clear();
+                self.refresh();
             }
             _ => {
                 self.notice.clear();
@@ -1114,6 +1157,18 @@ impl Tools {
                 None => return false,
             },
             Input::Text(ch @ '1'..='9') => Action::Tab(View::ALL[(ch as usize) - ('1' as usize)]),
+            Input::Text('0') => Action::Tab(View::Usage),
+            Input::Text('h')
+                if self.view == View::Http && self.detail.is_none() && !self.busy() =>
+            {
+                Action::HttpConsole
+            }
+            Input::Text('h')
+                if self.view == View::Health && self.detail.is_none() && !self.busy() =>
+            {
+                Action::HealthConsole
+            }
+            Input::Text('p') if self.view == View::Usage && !self.busy() => Action::UsagePeriod,
             Input::Arrow(b'A') => Action::Select(self.selected.saturating_sub(1)),
             Input::Arrow(b'B') => Action::Select(self.selected + 1),
             _ => return false,
@@ -1174,7 +1229,7 @@ impl Tools {
                 };
                 (view, label, label.chars().count() + 2)
             });
-            for (line, group) in tabs.chunks(5).enumerate() {
+            for (line, group) in tabs.chunks(tabs.len().div_ceil(2)).enumerate() {
                 let total: usize = group.iter().map(|(_, _, weight)| *weight).sum();
                 let mut left = x;
                 for &(view, label, weight) in group {
@@ -1862,7 +1917,19 @@ mod tests {
             ..tiny
         };
         let layout = tools.layout(panel);
-        assert_eq!(layout.controls.len(), 11);
+        assert_eq!(layout.controls.len(), View::ALL.len() + 2);
+        assert!(
+            layout
+                .controls
+                .iter()
+                .any(|(_, _, action)| matches!(action, Action::Tab(View::Usage)))
+        );
+        assert!(
+            layout
+                .controls
+                .iter()
+                .any(|(_, _, action)| matches!(action, Action::Tab(View::Http)))
+        );
         assert!(
             layout
                 .controls

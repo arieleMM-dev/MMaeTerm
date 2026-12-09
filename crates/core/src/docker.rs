@@ -183,6 +183,10 @@ impl Container {
         })
     }
 
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn endpoint(&self) -> &str {
         &self.docker.host
     }

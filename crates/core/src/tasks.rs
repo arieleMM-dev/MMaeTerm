@@ -1,5 +1,6 @@
 use crate::history::Tracker;
 use crate::job::{Cancel, Job};
+use crate::logs::Channel;
 use crate::ports::{self, Protocol};
 use crate::{local_command, port_context, project};
 use serde::{Deserialize, Serialize};
@@ -461,6 +462,9 @@ fn execute(name: &str, step: &Step, tracker: Option<&Tracker>) -> Outcome {
     let (status, stdout_lines, stderr_lines) = match execute_step(name, step, tracker) {
         Ok(result) => result,
         Err(error) => {
+            if let Some(tracker) = tracker {
+                tracker.output(name, Channel::Stderr, &format!("Error: {error}"));
+            }
             eprintln!("[{name}] {error}");
             ("error".to_owned(), 0, 0)
         }
@@ -508,8 +512,8 @@ fn execute_step(
     let stderr = child.stderr.take().expect("piped stderr");
     let deadline = Instant::now() + Duration::from_secs(step.timeout_seconds.into());
     thread::scope(|scope| {
-        let output = scope.spawn(move || stream(name, stdout));
-        let errors = scope.spawn(move || stream(name, stderr));
+        let output = scope.spawn(move || stream(name, stdout, Channel::Stdout, tracker));
+        let errors = scope.spawn(move || stream(name, stderr, Channel::Stderr, tracker));
         let status = loop {
             if cancelled(tracker) {
                 break Ok("cancelled".to_owned());
@@ -538,7 +542,7 @@ fn execute_step(
     })
 }
 
-fn stream(name: &str, mut reader: impl Read) -> u64 {
+fn stream(name: &str, mut reader: impl Read, channel: Channel, tracker: Option<&Tracker>) -> u64 {
     let mut chunk = [0u8; 4096];
     let mut line = Vec::with_capacity(4096);
     let mut lines = 0u64;
@@ -549,6 +553,9 @@ fn stream(name: &str, mut reader: impl Read) -> u64 {
             .collect();
         if !text.is_empty() {
             println!("[{name}] {text}");
+            if let Some(tracker) = tracker {
+                tracker.output(name, channel, &text);
+            }
             lines += 1;
         }
     };

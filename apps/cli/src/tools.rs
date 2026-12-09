@@ -821,7 +821,7 @@ fn print_json(value: &impl serde::Serialize) -> Result<(), serde_json::Error> {
     Ok(())
 }
 
-fn visible(text: &str) -> String {
+pub(crate) fn visible(text: &str) -> String {
     text.chars()
         .filter(|&ch| {
             !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -1257,7 +1257,7 @@ pub fn docker(args: &[OsString]) -> ResultCode {
     Ok(i32::from(report.status != "available"))
 }
 
-fn confirm_action(prompt: &str) -> io::Result<bool> {
+pub(crate) fn confirm_action(prompt: &str) -> io::Result<bool> {
     print!("{prompt} [s/N] ");
     io::stdout().flush()?;
     let mut answer = String::new();

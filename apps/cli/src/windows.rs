@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const HELP: &str = "MMaeTerm\n\nUso:\n  mmaeterm ui [ports|docker|doctor|tasks|git|commands|resources] [--cwd RUTA]\n  mmaeterm commands [--cwd RUTA]\n  mmaeterm history [BUSQUEDA] [--cwd RUTA] [--shell SHELL] [--frequent] [--json]\n  mmaeterm snippets [list|add|show|remove|frequent] [--help]\n  mmaeterm complete TEXTO [--cwd RUTA] [--shell SHELL] [--json]\n  mmaeterm monitor [--interval-ms 500..30000] [--samples 1..120]\n  mmaeterm shell [--pty] [powershell|pwsh|cmd|wsl] [--cwd RUTA]\n  mmaeterm ports [PUERTO] [--system | --cwd RUTA] [--recent] [--limit N] [--details] [--json]\n  mmaeterm processes [--help]\n  mmaeterm doctor [--cwd RUTA] [--json]\n  mmaeterm project [inspect] [--cwd RUTA] [--json]\n  mmaeterm git [status|diff] [--cwd RUTA] [--json]\n  mmaeterm docker [--help]\n  mmaeterm workspace [--help]\n  mmaeterm tasks [--help]\n  mmaeterm project run SCRIPT [--cwd RUTA] [--yes]\n  mmaeterm capabilities --json\n  mmaeterm probe\n  mmaeterm --version";
+const HELP: &str = "MMaeTerm\n\nUso:\n  mmaeterm ui [ports|docker|doctor|tasks|git|commands|resources|usage|http|health|logs] [--cwd RUTA]\n  mmaeterm commands [--cwd RUTA]\n  mmaeterm history [BUSQUEDA] [--cwd RUTA] [--shell SHELL] [--frequent] [--json]\n  mmaeterm snippets [list|add|show|remove|frequent] [--help]\n  mmaeterm complete TEXTO [--cwd RUTA] [--shell SHELL] [--json]\n  mmaeterm http [--help]\n  mmaeterm health [--help]\n  mmaeterm logs [--help]\n  mmaeterm usage [--source RUTA | --codex-local] [--json | --csv]\n  mmaeterm monitor [--interval-ms 500..30000] [--samples 1..120]\n  mmaeterm shell [--pty] [powershell|pwsh|cmd|wsl] [--cwd RUTA]\n  mmaeterm ports [PUERTO] [--system | --cwd RUTA] [--recent] [--limit N] [--details] [--json]\n  mmaeterm processes [--help]\n  mmaeterm doctor [--cwd RUTA] [--json]\n  mmaeterm project [inspect] [--cwd RUTA] [--json]\n  mmaeterm git [status|diff] [--cwd RUTA] [--json]\n  mmaeterm docker [--help]\n  mmaeterm workspace [--help]\n  mmaeterm tasks [--help]\n  mmaeterm project run SCRIPT [--cwd RUTA] [--yes]\n  mmaeterm capabilities --json\n  mmaeterm probe\n  mmaeterm --version";
 const PROBE_MARKER: &str = "MMAETERM_CONPTY_OK";
 
 pub fn run() -> i32 {
@@ -39,11 +39,12 @@ pub fn run() -> i32 {
                     .collect::<Vec<_>>();
                 crate::ui::command(&args)
             }
-            (Some(command @ ("ports" | "docker" | "doctor" | "tasks" | "git")), [])
-                if crate::ui::interactive() =>
-            {
-                crate::ui::command(&[command.into()])
-            }
+            (
+                Some(
+                    command @ ("ports" | "docker" | "doctor" | "tasks" | "git" | "http" | "health"),
+                ),
+                [],
+            ) if crate::ui::interactive() => crate::ui::command(&[command.into()]),
             (Some("shell"), rest) => match parse_shell(rest) {
                 Ok((true, shell, directory)) => crate::console::run(shell, directory.as_deref()),
                 Ok((false, shell, directory)) => {
@@ -84,6 +85,10 @@ pub fn run() -> i32 {
             (Some("history"), rest) => crate::productivity::history(rest),
             (Some("snippets"), rest) => crate::productivity::snippets(rest),
             (Some("complete"), rest) => crate::productivity::complete_cmd(rest),
+            (Some("usage"), rest) => crate::usage::command(rest),
+            (Some("http"), rest) => crate::http::command(rest),
+            (Some("health"), rest) => crate::health::command(rest),
+            (Some("logs"), rest) => crate::logs::command(rest),
             (Some("project"), rest) => crate::tools::project(rest),
             (Some("git"), rest) => crate::tools::git(rest),
             (Some("docker"), rest) => crate::tools::docker(rest),
@@ -114,7 +119,7 @@ fn capabilities() -> Result<i32, Box<dyn Error>> {
         "version": env!("CARGO_PKG_VERSION"),
         "shells": shells,
         "desktop_available": desktop.is_file(),
-        "operations": ["ports", "doctor", "project", "tasks", "workspace", "git", "docker", "processes", "history", "snippets", "complete"],
+        "operations": ["ports", "doctor", "project", "tasks", "workspace", "git", "docker", "processes", "history", "snippets", "complete", "usage", "http", "health", "logs"],
         "features": ["project-context", "project-actions", "workspace-create-json", "task-history", "process-sampling", "terminal-ui", "project-ports", "port-inspect", "port-stop", "task-port-conflicts", "command-history", "fuzzy-search", "snippets-library", "action-palette", "contextual-completion", "docker-control", "docker-exec", "docker-observability", "docker-compose", "command-explorer", "resource-monitor"]
     });
     println!("{}", serde_json::to_string_pretty(&report)?);

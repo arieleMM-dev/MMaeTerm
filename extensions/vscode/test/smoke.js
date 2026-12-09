@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const http = require("node:http");
 const { execFileSync } = require("node:child_process");
 const vscode = require("vscode");
 
@@ -119,6 +120,92 @@ exports.run = async function run() {
         cmd.sendText("echo MONITOR-OK>monitor-marker.txt");
         await marker("monitor-marker.txt", "MONITOR-OK");
         console.log("Monitor empaquetado, controles y retorno a CMD: OK");
+
+        const timestamp = new Date().toISOString();
+        const source = path.join(root, "rollout-usage-smoke.jsonl");
+        const records = [
+            { timestamp, type: "session_meta", payload: { id: "fixture-thread", model_provider: "openai" } },
+            { timestamp, type: "turn_context", payload: { turn_id: "fixture-turn", model: "fixture-model", effort: "high" } },
+            { timestamp, type: "token_usage_record", payload: {
+                thread_id: "fixture-thread", turn_id: "fixture-turn", response_id: "fixture-response",
+                usage: { input_tokens: 123, cached_input_tokens: 12, output_tokens: 7, total_tokens: 130 }
+            } }
+        ];
+        await fs.writeFile(source, records.map(record => JSON.stringify(record)).join("\n") + "\n");
+        execFileSync(executable, ["usage", "source", "set", source]);
+        const usage = await vscode.commands.executeCommand("mmaeterm.openUsage");
+        terminals.push(usage);
+        assert.equal(usage.name, "MMaeTerm · Consumo");
+        assert.ok(await usage.processId);
+        await pause(600);
+        usage.sendText("pq", false);
+        cmd.show();
+        cmd.sendText("mmaeterm usage --json>usage-report.json");
+        await marker("usage-report.json", "\"fixture-model\"");
+        const report = JSON.parse(await contents("usage-report.json"));
+        assert.equal(report.totals.total_tokens, 130);
+        assert.equal(report.groups[0].effort, "high");
+        assert.equal(report.billed_cost, null);
+        console.log("Consumo empaquetado, comando de VS Code y origen local: OK");
+
+        const logs = await vscode.commands.executeCommand("mmaeterm.openLogs");
+        terminals.push(logs);
+        assert.equal(logs.name, "MMaeTerm · Registros");
+        assert.ok(await logs.processId);
+        await pause(600);
+        logs.sendText("q", false);
+        console.log("Centro de registros empaquetado y comando de VS Code: OK");
+
+        const received = [];
+        const server = http.createServer((request, response) => {
+            received.push(request.url);
+            response.writeHead(202, { "Content-Type": "application/json" });
+            response.end('{"ready":true}');
+        });
+        await new Promise((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", resolve);
+        });
+        try {
+            await fs.writeFile(path.join(root, "mmaeterm.http.json"), JSON.stringify({
+                version: 1,
+                default_environment: "local",
+                environments: { local: { base: `http://127.0.0.1:${server.address().port}` } },
+                requests: { salud: { method: "GET", url: "{{base}}/salud" } }
+            }));
+            const client = await vscode.commands.executeCommand("mmaeterm.openHttp");
+            terminals.push(client);
+            assert.equal(client.name, "MMaeTerm · HTTP");
+            assert.ok(await client.processId);
+            await pause(800);
+            client.sendText("\r", false);
+            await pause(500);
+            assert.deepEqual(received, [], "La vista previa HTTP espera confirmación.");
+            client.sendText("s", false);
+            await until(() => received.includes("/salud"), "petición HTTP confirmada");
+            assert.deepEqual(received, ["/salud"]);
+            client.sendText("q", false);
+            console.log("HTTP empaquetado, vista previa y envío explícito: OK");
+
+            const base = `http://127.0.0.1:${server.address().port}`;
+            await fs.writeFile(path.join(root, "mmaeterm.health.json"), JSON.stringify({
+                version: 1,
+                checks: { api: { type: "http", url: base + "/ready", status: 202 } }
+            }));
+            const health = await vscode.commands.executeCommand("mmaeterm.openHealth");
+            terminals.push(health);
+            assert.equal(health.name, "MMaeTerm · Salud");
+            assert.ok(await health.processId);
+            await pause(800);
+            assert.deepEqual(received, ["/salud"], "Abrir Salud solo carga la configuración.");
+            health.sendText("r", false);
+            await until(() => received.includes("/ready"), "comprobación de salud solicitada");
+            health.sendText("q", false);
+            console.log("Salud empaquetada, comprobación manual y origen local: OK");
+        } finally {
+            server.closeAllConnections();
+            await new Promise(resolve => server.close(resolve));
+        }
     } finally {
         terminals.forEach(terminal => terminal?.dispose());
     }

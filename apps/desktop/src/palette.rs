@@ -116,6 +116,26 @@ impl ActionPalette {
                 PaletteOutcome::OpenTool(View::Resources),
             ),
             (
+                "Abrir Consumo de Codex",
+                "Herramientas · tokens por modelo y nivel",
+                PaletteOutcome::OpenTool(View::Usage),
+            ),
+            (
+                "Abrir cliente HTTP",
+                "Herramientas · peticiones y entornos del proyecto",
+                PaletteOutcome::OpenTool(View::Http),
+            ),
+            (
+                "Abrir Salud del proyecto",
+                "Herramientas · disponibilidad y alertas de servicios locales",
+                PaletteOutcome::OpenTool(View::Health),
+            ),
+            (
+                "Abrir centro de registros",
+                "Herramientas · salida de tareas y Docker",
+                PaletteOutcome::OpenTool(View::Logs),
+            ),
+            (
                 "Abrir Workspaces",
                 "Herramientas · perfiles y carpetas",
                 PaletteOutcome::OpenTool(View::Workspaces),

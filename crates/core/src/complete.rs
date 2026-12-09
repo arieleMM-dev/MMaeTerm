@@ -230,6 +230,10 @@ fn complete_mmaeterm(
             ("complete", "Autocompletado contextual"),
             ("processes", "CPU, RAM y árbol de procesos"),
             ("monitor", "Monitor en vivo de recursos"),
+            ("usage", "Consultar el consumo local de Codex"),
+            ("http", "Peticiones HTTP y entornos del proyecto"),
+            ("health", "Disponibilidad de servicios del proyecto"),
+            ("logs", "Centro de registros e informe de diagnóstico"),
             ("commands", "Explorador de comandos"),
             ("shell", "Iniciar un shell local o vía ConPTY"),
             ("probe", "Comprobar sesión ConPTY con CMD"),
@@ -428,6 +432,121 @@ fn complete_mmaeterm(
                 ] {
                     push_token(parsed, sub, "subcommand", desc, 26, push);
                 }
+            }
+        }
+        "logs" => {
+            if parsed.tokens_before.len() == 2 {
+                push_token(
+                    parsed,
+                    "report",
+                    "subcommand",
+                    "Informe de diagnóstico",
+                    26,
+                    push,
+                );
+            }
+            for (flag, description) in [
+                ("--cwd", "Carpeta del proyecto"),
+                ("--source", "Origen de registros"),
+                ("--container", "Contenedor Docker"),
+                ("--level", "Severidad"),
+                ("--since", "Intervalo en minutos"),
+                ("--session", "Identificador de sesión"),
+                ("--contains", "Buscar texto"),
+                ("--limit", "Máximo de líneas"),
+                ("--json", "Resultado JSON"),
+                ("--output", "Guardar el informe en un archivo nuevo"),
+            ] {
+                push_token(parsed, flag, "flag", description, 14, push);
+            }
+        }
+        "health" => {
+            if parsed.tokens_before.len() == 2 {
+                for (name, description) in [
+                    ("init", "Crear configuración de salud"),
+                    ("plan", "Revisar las comprobaciones configuradas"),
+                    ("check", "Hacer una comprobación"),
+                    ("wait", "Esperar que el proyecto esté disponible"),
+                    ("watch", "Monitorear y mostrar alertas"),
+                ] {
+                    push_token(parsed, name, "subcommand", description, 26, push);
+                }
+            }
+            for (flag, description) in [
+                ("--cwd", "Carpeta del proyecto"),
+                ("--timeout", "Tiempo máximo de espera"),
+                ("--samples", "Cantidad de muestras"),
+                ("--json", "Salida JSON"),
+            ] {
+                push_token(parsed, flag, "flag", description, 14, push);
+            }
+        }
+        "http" => {
+            if parsed.tokens_before.len() == 2 {
+                for (name, description) in [
+                    ("init", "Crear una colección HTTP"),
+                    ("list", "Listar peticiones y entornos"),
+                    ("plan", "Revisar una petición guardada"),
+                    ("run", "Enviar una petición guardada"),
+                    ("GET", "Consultar un recurso"),
+                    ("HEAD", "Consultar las cabeceras"),
+                    ("OPTIONS", "Consultar las opciones"),
+                    ("POST", "Enviar datos"),
+                    ("PUT", "Reemplazar un recurso"),
+                    ("PATCH", "Actualizar un recurso"),
+                    ("DELETE", "Solicitar la eliminación de un recurso"),
+                ] {
+                    push_token(parsed, name, "subcommand", description, 26, push);
+                }
+            }
+            for (flag, description) in [
+                ("--cwd", "Carpeta de la colección"),
+                ("--env", "Entorno de la colección"),
+                ("--header", "Cabecera HTTP"),
+                ("--header-env", "Cabecera desde una variable de entorno"),
+                ("--bearer-env", "Token Bearer desde el entorno"),
+                ("--body-json", "Cuerpo JSON"),
+                ("--body-file", "Archivo del cuerpo HTTP"),
+                ("--timeout", "Tiempo máximo de espera"),
+                ("--json", "Salida JSON"),
+                ("--yes", "Autorizar el envío"),
+            ] {
+                push_token(parsed, flag, "flag", description, 14, push);
+            }
+        }
+        "usage" => {
+            if parsed.tokens_before.len() == 2 {
+                push_token(
+                    parsed,
+                    "source",
+                    "subcommand",
+                    "Gestionar la fuente local de Codex",
+                    26,
+                    push,
+                );
+            } else if parsed
+                .tokens_before
+                .get(2)
+                .is_some_and(|sub| sub == "source")
+            {
+                for (name, description) in [
+                    ("set", "Seleccionar una fuente local"),
+                    ("show", "Ver la fuente seleccionada"),
+                    ("clear", "Retirar la selección"),
+                ] {
+                    push_token(parsed, name, "subcommand", description, 26, push);
+                }
+            }
+            for (flag, description) in [
+                ("--source", "Archivo o carpeta de registros Codex"),
+                ("--codex-local", "Usar la carpeta local de Codex"),
+                ("--days", "Periodo: 7, 30, 90 o all"),
+                ("--from", "Fecha inicial UTC"),
+                ("--until", "Fecha final UTC"),
+                ("--json", "Exportar datos derivados en JSON"),
+                ("--csv", "Exportar datos derivados en CSV"),
+            ] {
+                push_token(parsed, flag, "flag", description, 14, push);
             }
         }
         "git" => {

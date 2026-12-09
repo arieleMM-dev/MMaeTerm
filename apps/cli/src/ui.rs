@@ -1,8 +1,10 @@
+use crate::health::Dashboard;
 use crate::screen::{self, Event, Screen};
 use mmaeterm_core::commands::{self, Entry, Input};
 use mmaeterm_core::monitor::Monitor;
 use mmaeterm_core::{
-    docker, doctor, git, history, port_context, ports, process_control, project, tasks,
+    docker, doctor, git, history, http, logs, port_context, ports, process_control, project, tasks,
+    usage,
 };
 use std::error::Error;
 use std::ffi::OsString;
@@ -14,7 +16,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 type ResultCode = Result<i32, Box<dyn Error>>;
 const DATA_LINE: usize = 5;
-const TABS: [Tab; 7] = [
+const TABS: [Tab; 11] = [
     Tab::Ports,
     Tab::Docker,
     Tab::Environment,
@@ -22,6 +24,10 @@ const TABS: [Tab; 7] = [
     Tab::Git,
     Tab::Commands,
     Tab::Resources,
+    Tab::Usage,
+    Tab::Http,
+    Tab::Health,
+    Tab::Logs,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +39,10 @@ enum Tab {
     Git,
     Commands,
     Resources,
+    Usage,
+    Http,
+    Health,
+    Logs,
 }
 
 impl Tab {
@@ -45,6 +55,10 @@ impl Tab {
             Self::Git => "Git",
             Self::Commands => "Comandos",
             Self::Resources => "Recursos",
+            Self::Usage => "Consumo",
+            Self::Http => "HTTP",
+            Self::Health => "Salud",
+            Self::Logs => "Registros",
         }
     }
 }
@@ -54,7 +68,7 @@ pub fn interactive() -> bool {
 }
 
 pub fn command(args: &[OsString]) -> ResultCode {
-    let help = "mmaeterm ui [ports|docker|doctor|tasks|git|commands|resources] [--cwd RUTA] [--interval-ms 500..30000] [--samples 1..120]";
+    let help = "mmaeterm ui [ports|docker|doctor|tasks|git|commands|resources|usage|http|health|logs] [--cwd RUTA] [--interval-ms 500..30000] [--samples 1..120]\n  mmaeterm ui logs [--container NOMBRE] [--cwd RUTA]";
     if args == ["--help"] {
         println!("{help}");
         return Ok(0);
@@ -70,18 +84,35 @@ pub fn command(args: &[OsString]) -> ResultCode {
             Some("git") => Tab::Git,
             Some("commands") => Tab::Commands,
             Some("resources") => Tab::Resources,
+            Some("usage") => Tab::Usage,
+            Some("http") => Tab::Http,
+            Some("health") => Tab::Health,
+            Some("logs") => Tab::Logs,
             _ => return Err(help.into()),
         }
     } else {
         Tab::Ports
     };
-    let (mut cwd, mut interval, mut samples) = (None, None, None);
+    let (mut cwd, mut interval, mut samples, mut usage_source) = (None, None, None, None);
+    let mut containers = Vec::new();
     for pair in rest.chunks(2) {
         let [flag, value] = pair else {
             return Err(help.into());
         };
         match flag.to_str() {
             Some("--cwd") if cwd.is_none() && !value.is_empty() => cwd = Some(PathBuf::from(value)),
+            Some("--container") if tab == Tab::Logs && containers.len() < logs::MAX_CONTAINERS => {
+                let reference = value.to_str().ok_or(help)?;
+                if reference.is_empty() || containers.iter().any(|name| name == reference) {
+                    return Err(help.into());
+                }
+                containers.push(reference.to_owned());
+            }
+            Some("--source")
+                if tab == Tab::Usage && usage_source.is_none() && !value.is_empty() =>
+            {
+                usage_source = Some(PathBuf::from(value));
+            }
             Some("--interval-ms") if interval.is_none() => {
                 interval = Some(
                     value
@@ -110,6 +141,8 @@ pub fn command(args: &[OsString]) -> ResultCode {
             Duration::from_millis(interval.unwrap_or(2000)),
             samples.unwrap_or(30),
         ),
+        usage_source,
+        containers,
     )
 }
 
@@ -123,7 +156,9 @@ enum Item {
     File(PathBuf, git::Change),
     Hunk(PathBuf, String, bool, git::Hunk),
     Branch(String),
+    Http(String),
     Command(Entry),
+    Log { session: String, message: String },
 }
 
 struct Row {
@@ -162,6 +197,7 @@ enum Action {
     DockerTerminal,
     Compose(Option<docker::ComposeAction>),
     Run,
+    RunRecorded,
     Details,
     CancelRun,
     Diff(bool),
@@ -183,6 +219,19 @@ enum Action {
     PauseMonitor,
     SortMonitor,
     MonitorHistory,
+    UsagePeriod,
+    HttpEnvironment,
+    HttpPlan,
+    HealthWatch,
+    HealthAlerts,
+    HealthReload,
+    LogSource,
+    LogLevel,
+    LogTime,
+    LogSession,
+    LogDetail,
+    LogContainer,
+    LogClearContainers,
 }
 
 enum Pending {
@@ -192,6 +241,7 @@ enum Pending {
     Run(String, String),
     Command(Vec<OsString>),
     Git(git::Edit),
+    Http(http::Prepared),
 }
 
 impl Pending {
@@ -216,6 +266,7 @@ impl Pending {
             }
             Self::Run(_, target) => format!("¿Cancelar la ejecución de {target}?"),
             Self::Command(_) => "Confirma el comando y los argumentos".into(),
+            Self::Http(_) => "Revisar petición HTTP".into(),
             Self::Git(edit) => edit
                 .summary
                 .lines()
@@ -224,6 +275,16 @@ impl Pending {
                 .into(),
         }
     }
+}
+
+struct LogView {
+    data: Result<logs::Batch, String>,
+    source: Option<logs::Source>,
+    level: Option<logs::Level>,
+    since: Option<u32>,
+    session: Option<String>,
+    containers: Vec<String>,
+    query: Input,
 }
 
 struct Interface {
@@ -241,11 +302,28 @@ struct Interface {
     searching: bool,
     draft: Option<(Entry, Input)>,
     monitor: Monitor,
+    usage_period: usage::Period,
+    usage_source: Option<PathBuf>,
+    http_environment: Option<String>,
+    health: Dashboard,
+    logs: LogView,
 }
 
 impl Interface {
+    fn search_input(&mut self) -> &mut Input {
+        if self.tab == Tab::Logs {
+            &mut self.logs.query
+        } else {
+            &mut self.query
+        }
+    }
+
     fn data_line(&self) -> usize {
-        DATA_LINE + usize::from(matches!(self.tab, Tab::Docker | Tab::Git))
+        DATA_LINE
+            + usize::from(matches!(
+                self.tab,
+                Tab::Docker | Tab::Git | Tab::Http | Tab::Health | Tab::Logs
+            ))
     }
 
     fn current(&self) -> &Panel {
@@ -263,7 +341,14 @@ impl Interface {
             self.rebuild();
             return;
         }
+        if self.tab == Tab::Health && self.health.plan().is_none() {
+            self.health.load(&self.root);
+        }
         let _ = screen.write("\x1b[2J\x1b[HConsultando…");
+        if self.tab == Tab::Logs {
+            self.logs.data = logs::Batch::collect(&self.root, &self.logs.containers, None)
+                .map_err(|error| error.to_string());
+        }
         self.rebuild();
     }
 
@@ -275,8 +360,81 @@ impl Interface {
         self.selected = self.selected.min(self.panel.rows.len().saturating_sub(1));
     }
 
+    fn log_panel(&self) -> Panel {
+        let Ok(batch) = &self.logs.data else {
+            return Panel {
+                heading: self.logs.data.as_ref().err().cloned().unwrap_or_default(),
+                ..Panel::default()
+            };
+        };
+        let filter = logs::Filter {
+            source: self.logs.source,
+            level: self.logs.level,
+            since_minutes: self.logs.since,
+            session: self.logs.session.as_deref(),
+            contains: &self.logs.query.text,
+        };
+        let mut rows: Vec<_> = batch
+            .matching(&filter, 200)
+            .into_iter()
+            .map(|entry| Row {
+                label: entry.line(),
+                item: Item::Log {
+                    session: entry.session.clone(),
+                    message: entry.message.clone(),
+                },
+            })
+            .collect();
+        let count = rows.len();
+        if count == 0 {
+            rows.push(Row::text("Sin coincidencias. Captura una tarea con --record-logs o elige un contenedor en Docker."));
+        }
+        if !batch.warnings.is_empty() {
+            let warnings = std::iter::once(Row::text(format!("Avisos ({})", batch.warnings.len())))
+                .chain(batch.warnings.iter().take(8).map(Row::text));
+            rows.splice(0..0, warnings);
+        }
+        let period = filter
+            .since_minutes
+            .map_or_else(|| "Todo".into(), |minutes| format!("{minutes} min"));
+        let session = filter.session.map_or("", |_| " · Sesión seleccionada");
+        let query = if filter.contains.is_empty() {
+            String::new()
+        } else {
+            format!(" · «{}»", filter.contains)
+        };
+        Panel {
+            heading: format!("Centro de registros · {count} líneas"),
+            columns: format!(
+                "UTC · {} · {} · {period}{session}{query}",
+                filter
+                    .source
+                    .map_or("Todos los orígenes", logs::Source::label),
+                filter.level.map_or("Todos los niveles", logs::Level::label)
+            ),
+            rows,
+        }
+    }
+
+    fn health_alerts_panel(&self) -> Panel {
+        let mut rows: Vec<_> = self
+            .health
+            .alerts()
+            .map(|alert| Row::text(alert.line()))
+            .collect();
+        if rows.is_empty() {
+            rows.push(Row::text("Sin alertas durante esta sesión."));
+        }
+        Panel {
+            heading: "Alertas de salud".into(),
+            columns: "Más recientes primero".into(),
+            rows,
+        }
+    }
+
     fn read_panel(&self) -> Result<Panel, Box<dyn Error>> {
         match self.tab {
+            Tab::Logs => Ok(self.log_panel()),
             Tab::Ports => {
                 let filter = ports::Filter {
                     protocol: Some(ports::Protocol::Tcp),
@@ -571,6 +729,107 @@ impl Interface {
                     rows,
                 })
             }
+            Tab::Health => {
+                let Some(plan) = self.health.plan() else {
+                    return Ok(Panel {
+                        heading: "Salud del proyecto".into(),
+                        columns: "CONFIGURACIÓN LOCAL".into(),
+                        rows: vec![
+                            Row::text(&self.health.notice),
+                            Row::text("mmaeterm health init"),
+                            Row::text("Edita mmaeterm.health.json y pulsa Recargar [l]."),
+                        ],
+                    });
+                };
+                let status = if self.health.busy() {
+                    "Comprobando…"
+                } else if self.health.running {
+                    "Monitor activo"
+                } else if self.health.latest.is_some() {
+                    "Monitor en pausa"
+                } else {
+                    "Listo para comprobar"
+                };
+                let mut rows = Vec::new();
+                if !self.health.notice.is_empty() {
+                    rows.push(Row::text(&self.health.notice));
+                }
+                if let Some(report) = &self.health.latest {
+                    rows.extend(report.checks.iter().map(|check| {
+                        Row::text(format!(
+                            "{} · {} · {} ms · {}",
+                            check.item.name,
+                            check.state.label(),
+                            check.elapsed_ms,
+                            check.detail
+                        ))
+                    }));
+                } else {
+                    rows.extend(plan.checks().map(|item| {
+                        Row::text(format!("{} · {} · {}", item.name, item.kind, item.target))
+                    }));
+                }
+                Ok(Panel {
+                    heading: format!("Salud del proyecto · {status}"),
+                    columns: format!(
+                        "Cada {} ms · alertas {}",
+                        plan.interval().as_millis(),
+                        if plan.alerts_enabled() {
+                            "activadas"
+                        } else {
+                            "desactivadas"
+                        }
+                    ),
+                    rows,
+                })
+            }
+            Tab::Http => {
+                let collection = match http::Catalog::load(&self.root) {
+                    Ok(collection) => collection,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Ok(Panel {
+                            heading: "Sin colección HTTP".into(),
+                            columns: "Crea una colección en la carpeta de tu proyecto".into(),
+                            rows: vec![
+                                Row::text("mmaeterm http init"),
+                                Row::text("Edita mmaeterm.http.json y vuelve a abrir esta vista."),
+                            ],
+                        });
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                let inventory = collection.inventory(self.http_environment.as_deref())?;
+                Ok(Panel {
+                    heading: format!(
+                        "Peticiones HTTP · {}",
+                        inventory.active_environment.unwrap_or("Sin entorno")
+                    ),
+                    columns: format!(
+                        "{} peticiones · {} entornos",
+                        inventory.requests.len(),
+                        inventory.environments.len()
+                    ),
+                    rows: inventory
+                        .requests
+                        .into_iter()
+                        .map(|request| Row {
+                            label: format!("{:7} {}", request.method.name(), request.name),
+                            item: Item::Http(request.name.into()),
+                        })
+                        .collect(),
+                })
+            }
+            Tab::Usage => {
+                let report = usage::report(self.usage_source.as_deref(), &self.usage_period)?;
+                Ok(Panel {
+                    heading: format!("Consumo de Codex · {}", report.period),
+                    columns: "HISTORIAL LOCAL · UTC".into(),
+                    rows: crate::usage::lines(&report)
+                        .into_iter()
+                        .map(Row::text)
+                        .collect(),
+                })
+            }
             Tab::Resources => {
                 let mut rows = self
                     .monitor
@@ -617,6 +876,8 @@ impl Interface {
                 (
                     if matches!(self.pending, Some(Pending::Command(_))) {
                         "Ejecutar [s]"
+                    } else if matches!(self.pending, Some(Pending::Http(_))) {
+                        "Enviar [s]"
                     } else if matches!(self.pending, Some(Pending::Git(_))) {
                         "Confirmar [s]"
                     } else {
@@ -651,6 +912,64 @@ impl Interface {
             return buttons;
         }
         let mut buttons = vec![("Actualizar [r]", Action::Refresh)];
+        if self.tab == Tab::Health {
+            let mut buttons = vec![("Recargar [l]", Action::HealthReload)];
+            if let Some(plan) = self.health.plan() {
+                if !self.health.busy() {
+                    buttons.push(("Comprobar [r]", Action::Refresh));
+                }
+                buttons.push(if self.health.running {
+                    ("Pausar [p]", Action::HealthWatch)
+                } else {
+                    ("Iniciar monitor [p]", Action::HealthWatch)
+                });
+                if plan.alerts_enabled() {
+                    buttons.push(("Alertas [a]", Action::HealthAlerts));
+                }
+            }
+            return buttons;
+        }
+        if self.tab == Tab::Logs {
+            buttons.extend([
+                ("Buscar [/]", Action::Search),
+                ("Origen [o]", Action::LogSource),
+                ("Nivel [n]", Action::LogLevel),
+                ("Tiempo [t]", Action::LogTime),
+            ]);
+            if self.logs.session.is_some() {
+                buttons.push(("Todas las sesiones [s]", Action::LogSession));
+            } else if matches!(
+                self.panel.rows.get(self.selected).map(|row| &row.item),
+                Some(Item::Log { .. })
+            ) {
+                buttons.push(("Sesión [s]", Action::LogSession));
+            }
+            if matches!(
+                self.panel.rows.get(self.selected).map(|row| &row.item),
+                Some(Item::Log { .. })
+            ) {
+                buttons.push(("Detalle [Enter]", Action::LogDetail));
+            }
+            if !self.logs.containers.is_empty() {
+                buttons.push(("Quitar Docker [c]", Action::LogClearContainers));
+            }
+            if !self.logs.query.text.is_empty() {
+                buttons.push(("Limpiar texto [x]", Action::ClearSearch));
+            }
+            return buttons;
+        }
+        if self.tab == Tab::Usage {
+            buttons.push(("Cambiar periodo [p]", Action::UsagePeriod));
+        }
+        if self.tab == Tab::Http
+            && self
+                .panel
+                .rows
+                .iter()
+                .any(|row| matches!(row.item, Item::Http(_)))
+        {
+            buttons.push(("Cambiar entorno [e]", Action::HttpEnvironment));
+        }
         let item = self.panel.rows.get(self.selected).map(|row| &row.item);
         if self.tab == Tab::Git {
             buttons.push(("Ramas [b]", Action::GitBranches));
@@ -699,6 +1018,7 @@ impl Interface {
         }
         match item {
             Some(Item::Command(_)) => buttons.push(("Preparar [Enter]", Action::Prepare)),
+            Some(Item::Http(_)) => buttons.push(("Revisar [Enter]", Action::HttpPlan)),
             Some(Item::Port(endpoint)) => {
                 buttons.push(("Inspeccionar [i]", Action::InspectPort));
                 if endpoint.pid.is_some() {
@@ -710,6 +1030,7 @@ impl Interface {
             }
             Some(Item::Docker { status, .. }) => {
                 use docker::Action::*;
+                buttons.push(("Registros [j]", Action::LogContainer));
                 buttons.push(("Logs [l]", Action::Logs(None)));
                 match status.as_str() {
                     "running" => buttons.extend([
@@ -740,7 +1061,10 @@ impl Interface {
                     Action::Compose(Some(docker::ComposeAction::Down)),
                 ),
             ]),
-            Some(Item::Task { .. }) => buttons.push(("Ejecutar [Enter]", Action::Run)),
+            Some(Item::Task { .. }) => buttons.extend([
+                ("Ejecutar [Enter]", Action::Run),
+                ("Guardar salida [g]", Action::RunRecorded),
+            ]),
             Some(Item::Run(run)) => {
                 buttons.push(("Detalle [Enter]", Action::Details));
                 if run.status == "running" {
@@ -908,7 +1232,12 @@ fn render(
             } else if interface.searching {
                 format!(
                     "Buscar: {}",
-                    interface.query.display(width.saturating_sub(9))
+                    if interface.tab == Tab::Logs {
+                        &interface.logs.query
+                    } else {
+                        &interface.query
+                    }
+                    .display(width.saturating_sub(9))
                 )
             } else {
                 panel.heading.clone()
@@ -939,7 +1268,10 @@ fn render(
         actions[..split].iter().copied(),
         width,
     );
-    if matches!(interface.tab, Tab::Docker | Tab::Git) {
+    if matches!(
+        interface.tab,
+        Tab::Docker | Tab::Git | Tab::Http | Tab::Health | Tab::Logs
+    ) {
         bar(
             &mut frame,
             &mut hits,
@@ -1003,7 +1335,13 @@ fn render(
     Ok(hits)
 }
 
-fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
+fn run(
+    tab: Tab,
+    cwd: PathBuf,
+    monitor: Monitor,
+    usage_source: Option<PathBuf>,
+    containers: Vec<String>,
+) -> ResultCode {
     if !interactive() {
         return Err("Abre MMaeTerm en una terminal interactiva.".into());
     }
@@ -1023,6 +1361,19 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
         searching: false,
         draft: None,
         monitor,
+        usage_period: usage::Period::default(),
+        usage_source,
+        http_environment: None,
+        health: Dashboard::new(),
+        logs: LogView {
+            data: Ok(logs::Batch::default()),
+            source: None,
+            level: None,
+            since: None,
+            session: None,
+            containers,
+            query: Input::new(String::new()),
+        },
     };
     let screen = Screen::open()?;
     interface.load(&screen);
@@ -1032,6 +1383,13 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
     loop {
         if interface.tab == Tab::Resources && interface.monitor.tick() {
             interface.rebuild();
+            dirty = true;
+        }
+        if interface.tab == Tab::Health && interface.health.tick() {
+            interface.rebuild();
+            if interface.detail.is_some() {
+                interface.detail = Some(interface.health_alerts_panel());
+            }
             dirty = true;
         }
         let current_size = screen.size()?;
@@ -1051,7 +1409,7 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                 dirty = true;
                 continue;
             }
-            Event::Key(key, ch) if interface.searching && interface.query.key(key, ch) => {
+            Event::Key(key, ch) if interface.searching && interface.search_input().key(key, ch) => {
                 interface.selected = 0;
                 interface.rebuild();
                 dirty = true;
@@ -1131,7 +1489,7 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                     }
                     interface.selected = 0;
                 }
-                Some(Pending::Compose(..)) => {
+                Some(Pending::Compose(..) | Pending::Http(_)) => {
                     interface.detail = None;
                     interface.selected = 0;
                 }
@@ -1155,6 +1513,9 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                 }
             },
             Action::Tab(tab) if interface.tab != tab => {
+                if interface.tab == Tab::Health {
+                    interface.health.pause();
+                }
                 interface.searching = false;
                 interface.tab = tab;
                 interface.selected = 0;
@@ -1165,15 +1526,140 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                 interface.selected = index.min(interface.current().rows.len().saturating_sub(1))
             }
             Action::Refresh => {
+                if interface.tab == Tab::Health {
+                    interface.health.request();
+                    continue;
+                }
                 if interface.tab == Tab::Commands {
                     interface.catalogue = None;
                 }
                 interface.load(&screen);
             }
+            Action::HealthWatch => {
+                interface.health.toggle();
+                interface.rebuild();
+            }
+            Action::HealthReload => {
+                interface.health.load(&interface.root);
+                interface.rebuild();
+            }
+            Action::HealthAlerts => {
+                interface.detail = Some(interface.health_alerts_panel());
+                interface.selected = 0;
+            }
+            Action::UsagePeriod => {
+                interface.usage_period = interface.usage_period.next();
+                interface.selected = 0;
+                interface.load(&screen);
+            }
+            Action::HttpEnvironment => {
+                let environment = http::Catalog::load(&interface.root).and_then(|catalog| {
+                    catalog.next_environment(interface.http_environment.as_deref())
+                });
+                match environment {
+                    Ok(next) => {
+                        interface.http_environment = next;
+                        interface.selected = 0;
+                        interface.load(&screen);
+                    }
+                    Err(error) => interface.alert = error.to_string(),
+                }
+            }
+            Action::LogSource => {
+                interface.logs.source = match interface.logs.source {
+                    None => Some(logs::Source::Npm),
+                    Some(logs::Source::Npm) => Some(logs::Source::Task),
+                    Some(logs::Source::Task) => Some(logs::Source::Docker),
+                    Some(logs::Source::Docker) => None,
+                };
+                interface.logs.session = None;
+                interface.selected = 0;
+                interface.rebuild();
+            }
+            Action::LogLevel => {
+                interface.logs.level = match interface.logs.level {
+                    None => Some(logs::Level::Error),
+                    Some(logs::Level::Error) => Some(logs::Level::Warn),
+                    Some(logs::Level::Warn) => Some(logs::Level::Info),
+                    Some(logs::Level::Info) => None,
+                };
+                interface.selected = 0;
+                interface.rebuild();
+            }
+            Action::LogTime => {
+                interface.logs.since = match interface.logs.since {
+                    None => Some(15),
+                    Some(15) => Some(60),
+                    Some(60) => Some(1440),
+                    _ => None,
+                };
+                interface.selected = 0;
+                interface.rebuild();
+            }
+            Action::LogSession => {
+                interface.logs.session = if interface.logs.session.is_some() {
+                    None
+                } else if let Some(Item::Log { session, .. }) = interface
+                    .panel
+                    .rows
+                    .get(interface.selected)
+                    .map(|row| &row.item)
+                {
+                    Some(session.clone())
+                } else {
+                    None
+                };
+                interface.selected = 0;
+                interface.rebuild();
+            }
+            Action::LogDetail => {
+                if let Some(Item::Log { session, message }) = interface
+                    .panel
+                    .rows
+                    .get(interface.selected)
+                    .map(|row| &row.item)
+                {
+                    interface.detail = Some(Panel {
+                        heading: "Detalle del registro".into(),
+                        columns: format!("Sesión {session}"),
+                        rows: wrap_log(message, size.0.saturating_sub(2).max(1)),
+                    });
+                    interface.selected = 0;
+                }
+            }
+            Action::LogContainer => {
+                if let Some(Item::Docker { id, .. }) = interface
+                    .panel
+                    .rows
+                    .get(interface.selected)
+                    .map(|row| &row.item)
+                {
+                    let containers = &mut interface.logs.containers;
+                    if !containers.contains(id) {
+                        if containers.len() == logs::MAX_CONTAINERS {
+                            interface.alert = "Puedes consultar hasta tres contenedores. Quita los actuales desde Registros.".into();
+                            continue;
+                        }
+                        containers.push(id.clone());
+                    }
+                    interface.tab = Tab::Logs;
+                    interface.logs.source = Some(logs::Source::Docker);
+                    interface.logs.session = None;
+                    interface.selected = 0;
+                    interface.load(&screen);
+                }
+            }
+            Action::LogClearContainers => {
+                interface.logs.containers.clear();
+                interface.logs.source = None;
+                interface.logs.session = None;
+                interface.selected = 0;
+                interface.load(&screen);
+            }
             Action::Search => interface.searching = true,
             Action::FinishSearch => interface.searching = false,
             Action::ClearSearch => {
-                interface.query = Input::new(String::new());
+                *interface.search_input() = Input::new(String::new());
                 interface.selected = 0;
                 interface.rebuild();
             }
@@ -1289,6 +1775,27 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                     Pending::Git(edit) => {
                         edit.apply().map(|()| "Acción de Git completada".to_owned())
                     }
+                    Pending::Http(request) => {
+                        let panel = match request.send() {
+                            Ok(response) => Panel {
+                                heading: response.heading(),
+                                columns: "↑ ↓ recorrer la respuesta".into(),
+                                rows: response
+                                    .lines()
+                                    .into_iter()
+                                    .map(|line| Row::text(crate::tools::visible(&line)))
+                                    .collect(),
+                            },
+                            Err(error) => Panel {
+                                heading: "Petición HTTP fallida".into(),
+                                rows: vec![Row::text(error.to_string())],
+                                ..Panel::default()
+                            },
+                        };
+                        interface.detail = Some(panel);
+                        interface.selected = 0;
+                        continue;
+                    }
                     Pending::Run(id, _) => {
                         history::request_cancel(&id).map(|_| "Cancelación solicitada".to_owned())
                     }
@@ -1297,15 +1804,32 @@ fn run(tab: Tab, cwd: PathBuf, monitor: Monitor) -> ResultCode {
                 interface.load(&screen);
             }
             _ => match row_action(&mut interface, &screen, action) {
-                Ok(Some((kind, name))) => {
+                Ok(Some(launch)) => {
                     drop(screen);
-                    return launch(kind, name, &interface.root);
+                    return execute_launch(launch, &interface.root);
                 }
                 Ok(None) => (),
                 Err(error) => interface.alert = error.to_string(),
             },
         }
     }
+}
+
+fn wrap_log(message: &str, width: usize) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut segment = String::new();
+    let mut cells = 0;
+    for ch in message.chars() {
+        let char_width = ch.width().unwrap_or(0);
+        if !segment.is_empty() && cells + char_width > width {
+            rows.push(Row::text(std::mem::take(&mut segment)));
+            cells = 0;
+        }
+        segment.push(ch);
+        cells += char_width;
+    }
+    rows.push(Row::text(segment));
+    rows
 }
 
 fn command_help(entry: &Entry) -> Panel {
@@ -1319,13 +1843,23 @@ fn command_help(entry: &Entry) -> Panel {
     }
 }
 
+struct Launch {
+    kind: &'static str,
+    name: String,
+    record_logs: bool,
+}
+
 fn row_action(
     interface: &mut Interface,
     screen: &Screen,
     action: Action,
-) -> Result<Option<(&'static str, String)>, Box<dyn Error>> {
+) -> Result<Option<Launch>, Box<dyn Error>> {
     if matches!(action, Action::GitCommit) {
-        return Ok(Some(("git-commit", String::new())));
+        return Ok(Some(Launch {
+            kind: "git-commit",
+            name: String::new(),
+            record_logs: false,
+        }));
     }
     if let Action::GitSync(action) = action {
         let edit = git::Edit::sync(&interface.root, action)?;
@@ -1389,6 +1923,17 @@ fn row_action(
         return Ok(None);
     };
     let detail = match (&row.item, action) {
+        (Item::Http(name), Action::HttpPlan) => {
+            let catalog = http::Catalog::load(&interface.root)?;
+            let request = catalog.prepare(name, interface.http_environment.as_deref())?;
+            let rows = http_plan_rows(&request.preview, screen.size()?.0.saturating_sub(4));
+            interface.pending = Some(Pending::Http(request));
+            Some(Panel {
+                heading: name.clone(),
+                columns: "Confirma el destino y las variables antes de enviar".into(),
+                rows,
+            })
+        }
         (Item::Port(endpoint), Action::Open) => {
             screen::open_http(&port_context::verify_http_listener(
                 endpoint.local,
@@ -1528,7 +2073,11 @@ fn row_action(
             })
         }
         (Item::Docker { id, status }, Action::DockerTerminal) if status == "running" => {
-            return Ok(Some(("docker", id.clone())));
+            return Ok(Some(Launch {
+                kind: "docker",
+                name: id.clone(),
+                record_logs: false,
+            }));
         }
         (Item::Compose(file), Action::Compose(action)) => {
             screen.write("\x1b[3;1H\x1b[2KConsultando Compose…")?;
@@ -1562,7 +2111,13 @@ fn row_action(
             }
             Some(panel)
         }
-        (Item::Task { kind, name }, Action::Run) => return Ok(Some((kind, name.clone()))),
+        (Item::Task { kind, name }, Action::Run | Action::RunRecorded) => {
+            return Ok(Some(Launch {
+                kind,
+                name: name.clone(),
+                record_logs: matches!(action, Action::RunRecorded),
+            }));
+        }
         (Item::Run(run), Action::CancelRun) => {
             interface.pending = Some(Pending::Run(run.id.clone(), run.target.clone()));
             None
@@ -1659,7 +2214,32 @@ fn row_action(
     Ok(None)
 }
 
-fn launch(kind: &str, name: String, root: &Path) -> ResultCode {
+fn http_plan_rows(plan: &http::Preview, width: usize) -> Vec<Row> {
+    let width = width.max(12);
+    let mut rows = Vec::new();
+    for line in plan.lines() {
+        let mut segment = String::new();
+        let mut cells = 0;
+        for ch in crate::tools::visible(&line).chars() {
+            let char_width = ch.width().unwrap_or(0);
+            if cells + char_width > width {
+                rows.push(Row::text(std::mem::take(&mut segment)));
+                cells = 0;
+            }
+            segment.push(ch);
+            cells += char_width;
+        }
+        rows.push(Row::text(segment));
+    }
+    rows
+}
+
+fn execute_launch(launch: Launch, root: &Path) -> ResultCode {
+    let Launch {
+        kind,
+        name,
+        record_logs,
+    } = launch;
     if kind == "git-commit" {
         return crate::tools::git(&["commit".into(), "--cwd".into(), root.as_os_str().to_owned()]);
     }
@@ -1672,6 +2252,9 @@ fn launch(kind: &str, name: String, root: &Path) -> ResultCode {
         OsString::from("--cwd"),
         root.as_os_str().to_owned(),
     ];
+    if record_logs {
+        args.push("--record-logs".into());
+    }
     match kind {
         "task" => {
             args.insert(0, "run".into());

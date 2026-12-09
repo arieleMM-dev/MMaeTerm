@@ -13,7 +13,7 @@ use std::process::Command;
 type ResultCode = Result<i32, Box<dyn Error>>;
 
 const WORKSPACE_HELP: &str = "mmaeterm workspace add NOMBRE [--cwd RUTA] [--shell SHELL]\n  mmaeterm workspace tab-add NOMBRE [--cwd RUTA] [--shell SHELL] [--title TITULO]\n  mmaeterm workspace tab-remove NOMBRE INDICE\n  mmaeterm workspace active NOMBRE INDICE\n  mmaeterm workspace default NOMBRE --shell SHELL\n  mmaeterm workspace list [--json]\n  mmaeterm workspace show NOMBRE [--json]\n  mmaeterm workspace open NOMBRE|--last\n  mmaeterm workspace last\n  mmaeterm workspace remove NOMBRE\n  mmaeterm workspace export NOMBRE ARCHIVO\n  mmaeterm workspace import ARCHIVO [--name NOMBRE]";
-const TASKS_HELP: &str = "mmaeterm tasks list [--cwd RUTA] [--json]\n  mmaeterm tasks plan NOMBRE [--cwd RUTA] [--json]\n  mmaeterm tasks run NOMBRE [--cwd RUTA] [--yes]\n  mmaeterm project run SCRIPT [--cwd RUTA] [--timeout SEGUNDOS] [--env CLAVE=VALOR] [--yes]";
+const TASKS_HELP: &str = "mmaeterm tasks list [--cwd RUTA] [--json]\n  mmaeterm tasks plan NOMBRE [--cwd RUTA] [--json]\n  mmaeterm tasks run NOMBRE [--cwd RUTA] [--record-logs] [--yes]\n  mmaeterm project run SCRIPT [--cwd RUTA] [--timeout SEGUNDOS] [--env CLAVE=VALOR] [--record-logs] [--yes]";
 
 pub fn workspace(args: &[OsString]) -> ResultCode {
     let Some((action, rest)) = args.split_first() else {
@@ -271,7 +271,7 @@ pub fn tasks(args: &[OsString]) -> ResultCode {
                 if opts.json {
                     return Err("Usa tasks plan --json para salida JSON.".into());
                 }
-                run_plan(plan, opts.yes, "task", text(name)?)
+                run_plan(plan, opts.yes, opts.record_logs, "task", text(name)?)
             }
         }
         _ => Err(format!("Argumentos inválidos.\n{TASKS_HELP}").into()),
@@ -287,15 +287,21 @@ pub fn npm(args: &[OsString]) -> ResultCode {
         return Err("project run muestra logs en tiempo real.".into());
     }
     let plan = tasks::npm_plan(&opts.cwd()?, text(script)?, opts.timeout, opts.env)?;
-    run_plan(plan, opts.yes, "npm", text(script)?)
+    run_plan(plan, opts.yes, opts.record_logs, "npm", text(script)?)
 }
 
 pub fn action(args: &[OsString]) -> ResultCode {
     let [id, flags @ ..] = args else {
-        return Err("Usa project action ID [--cwd RUTA] [--json | --yes].".into());
+        return Err(
+            "Usa project action ID [--cwd RUTA] [--json | --yes] [--record-logs al ejecutar]."
+                .into(),
+        );
     };
     let opts = TaskOptions::parse(flags)?;
-    if opts.timeout.is_some() || !opts.env.is_empty() || (opts.json && opts.yes) {
+    if opts.timeout.is_some()
+        || !opts.env.is_empty()
+        || (opts.json && (opts.yes || opts.record_logs))
+    {
         return Err("Usa --cwd y opcionalmente --json o --yes.".into());
     }
     let plan = tasks::action_plan(&opts.cwd()?, text(id)?)?;
@@ -303,7 +309,7 @@ pub fn action(args: &[OsString]) -> ResultCode {
         println!("{}", serde_json::to_string_pretty(&plan)?);
         Ok(0)
     } else {
-        run_plan(plan, opts.yes, "action", text(id)?)
+        run_plan(plan, opts.yes, opts.record_logs, "action", text(id)?)
     }
 }
 
@@ -356,8 +362,13 @@ fn print_plan(plan: &Plan) {
     }
 }
 
-fn run_plan(plan: Plan, yes: bool, kind: &str, target: &str) -> ResultCode {
+fn run_plan(plan: Plan, yes: bool, record_logs: bool, kind: &str, target: &str) -> ResultCode {
     print_plan(&plan);
+    if record_logs {
+        println!(
+            "Se guardará la salida localmente (hasta 512 KiB), incluidos los datos que imprima la tarea."
+        );
+    }
     if !yes {
         if !io::stdin().is_terminal() {
             return Err("Revisa el plan y usa --yes para autorizar la ejecución.".into());
@@ -375,7 +386,10 @@ fn run_plan(plan: Plan, yes: bool, kind: &str, target: &str) -> ResultCode {
         }
     }
     let tracker = match history::Tracker::start(&plan, kind, target) {
-        Ok(tracker) => {
+        Ok(mut tracker) => {
+            if record_logs && let Err(error) = tracker.enable_logs() {
+                eprintln!("MMaeTerm: captura de registros no disponible: {error}");
+            }
             println!("Ejecución: {}", tracker.id());
             Some(tracker)
         }
@@ -479,6 +493,7 @@ struct TaskOptions {
     env: BTreeMap<String, String>,
     yes: bool,
     json: bool,
+    record_logs: bool,
 }
 
 impl TaskOptions {
@@ -506,6 +521,7 @@ impl TaskOptions {
                     }
                     opts.env.insert(key.to_owned(), value.to_owned());
                 }
+                "--record-logs" if !opts.record_logs => opts.record_logs = true,
                 "--yes" if !opts.yes => opts.yes = true,
                 "--json" if !opts.json => opts.json = true,
                 _ => return Err("Opción desconocida o repetida.".into()),
@@ -522,7 +538,7 @@ impl TaskOptions {
     }
 
     fn require_preview(&self) -> Result<(), Box<dyn Error>> {
-        if self.yes || self.timeout.is_some() || !self.env.is_empty() {
+        if self.yes || self.record_logs || self.timeout.is_some() || !self.env.is_empty() {
             return Err("Estas opciones solo se admiten al ejecutar.".into());
         }
         Ok(())

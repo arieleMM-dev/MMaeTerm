@@ -2,7 +2,7 @@
   "name": "mmaeterm",
   "displayName": "MMaeTerm",
   "description": "Terminal y herramientas locales de desarrollo en Rust para Windows.",
-  "version": "0.22.0",
+  "version": "0.26.0",
   "publisher": "mmaeterm-local",
   "engines": { "vscode": "^1.96.0" },
   "categories": ["Other"],
@@ -36,7 +36,11 @@
       }
     },
     "commands": [
-      { "command": "mmaeterm.openConsole", "title": "Abrir consola", "category": "MMaeTerm" }
+      { "command": "mmaeterm.openConsole", "title": "Abrir consola", "category": "MMaeTerm" },
+      { "command": "mmaeterm.openUsage", "title": "Consultar consumo de Codex", "category": "MMaeTerm" },
+      { "command": "mmaeterm.openHttp", "title": "Abrir cliente HTTP", "category": "MMaeTerm" },
+      { "command": "mmaeterm.openHealth", "title": "Abrir Salud del proyecto", "category": "MMaeTerm" },
+      { "command": "mmaeterm.openLogs", "title": "Abrir centro de registros", "category": "MMaeTerm" }
     ]
   }
 }
